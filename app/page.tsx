@@ -326,7 +326,7 @@ export default function HomePage() {
 
           {Number(videoResult.video.stats?.comments || 0) > 0 && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#00D99A]/30 bg-[#00D99A]/10 px-3 py-1 text-[10px] font-medium text-[#00D99A]">
-              <Check className="h-3 w-3" /> {videoResult.video.stats.comments} komentar sudah dicek
+              <Check className="h-3 w-3" /> {videoResult.video.stats?.comments} komentar sudah dicek
             </div>
           )}
 
