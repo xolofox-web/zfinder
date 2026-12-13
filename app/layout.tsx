@@ -5,7 +5,7 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' })
 
 export const metadata: Metadata = {
-  title: 'AMFinder — Alight Motion Preset Finder',
+  title: 'Zfinded — Alight Motion Preset Finder',
   description: 'Cari link preset Alight Motion dari video TikTok, YouTube, dan Instagram.',
 }
 
