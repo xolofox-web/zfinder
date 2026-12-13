@@ -5,7 +5,7 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' })
 
 export const metadata: Metadata = {
-  title: 'AMFinder — Alight Motion Preset Extractor',
+  title: 'Zfinder — Alight Motion Preset Extractor',
   description: 'Ekstrak dan unduh preset Alight Motion dari video TikTok dan Instagram.',
 }
 
@@ -22,20 +22,28 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Header Minimalis */}
         <header className="sticky top-0 z-40 border-b border-border/50 bg-bg/80 backdrop-blur-md">
           <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
-            <a href="/" className="flex items-center gap-2 text-lg font-bold tracking-tight">
-              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent text-black">
-                <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 3.8l7.5 15.2H4.5L12 5.8z"/></svg>
-              </div>
-              AMFinder
+            <a href="/" className="flex items-center gap-2.5 text-xl font-bold tracking-tight">
+              
+              {/* LOGO Z (SVG MURNI) */}
+              <svg 
+                viewBox="0 0 100 100" 
+                className="h-8 w-8" 
+                fill="none" 
+                xmlns="http://www.w3.org/2000/svg"
+              >
+                {/* Bagian Atas Kiri (Putih) */}
+                <path d="M30 20 L60 20 L40 40 L10 40 Z" fill="#FFFFFF" />
+                {/* Bagian Atas Kanan (Abu Gelap) */}
+                <path d="M65 20 L75 20 L55 40 L45 40 Z" fill="#2A2A2A" />
+                {/* Bagian Bawah Kiri (Abu Gelap) */}
+                <path d="M25 60 L35 60 L15 80 L5 80 Z" fill="#2A2A2A" />
+                {/* Bagian Bawah Kanan (Putih) */}
+                <path d="M35 60 L65 60 L45 80 L15 80 Z" fill="#FFFFFF" />
+              </svg>
+
+              Zfinder
             </a>
-            <a 
-              href="https://whatsapp.com/channel/0029VbDyL6d9RZAh3JjEM325" 
-              target="_blank" 
-              rel="noreferrer"
-              className="rounded-full border border-border bg-surface px-4 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-border"
-            >
-              Donasi
-            </a>
+            {/* Tombol Donasi dihapus sesuai permintaan desain sebelumnya */}
           </div>
         </header>
 
