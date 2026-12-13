@@ -22,10 +22,16 @@ function extractVideoUrl(data: any): string | null {
   
   // Jika datanya Object, cek key yang sering dipakai, lalu sisir semua key lainnya
   if (typeof data === 'object') {
-    // TAMBAHAN: Cek key src dan proxy sesuai screenshot JSON API
+    // PRIORITAS UTAMA: Cek key src dan proxy langsung dari objek video
+    if (data.video && typeof data.video === 'object') {
+        if (data.video.src) return data.video.src;
+        if (data.video.proxy) {
+            return data.video.proxy.startsWith('http') ? data.video.proxy : `https://am.izzxd.my.id${data.video.proxy}`;
+        }
+    }
+    
     if (data.src) return data.src;
     if (data.proxy) return data.proxy;
-    
     if (data.play_addr?.url_list?.[0]) return data.play_addr.url_list[0];
     if (data.download_addr?.url_list?.[0]) return data.download_addr.url_list[0];
     if (data.url_list?.[0]) return data.url_list[0];
@@ -48,8 +54,8 @@ export async function GET(req: Request) {
   }
 
   try {
-    // Panggil API pusat
-    const res = await fetch(`https://am.izzxd.my.id/api/find?url=${encodeURIComponent(targetUrl)}&mode=deep`, {
+    // PERBAIKAN: Hapus &mode=deep agar tidak error saat di-fetch
+    const res = await fetch(`https://am.izzxd.my.id/api/find?url=${encodeURIComponent(targetUrl)}`, {
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Referer': 'https://am.izzxd.my.id/'
@@ -58,16 +64,24 @@ export async function GET(req: Request) {
 
     const json = await res.json()
     
-    // TAMBAHAN: Cek json.ok juga
     if (!res.ok || json.status === false || json.ok === false) {
         throw new Error(json.error || json.message || 'API pusat gagal memproses link ini.')
     }
 
     // 1. CARI URL VIDEO MENGGUNAKAN FUNGSI SISIR
-    const videoUrl = extractVideoUrl(json);
+    let videoUrl = extractVideoUrl(json);
+    
+    // JIKA GAGAL, PAKSA AMBIL DARI json.video.src
+    if (!videoUrl && json.video?.src) {
+        videoUrl = json.video.src;
+    }
+    // JIKA MASIH GAGAL, PAKAI PROXY API
+    if (!videoUrl && json.video?.proxy) {
+        videoUrl = json.video.proxy.startsWith('http') ? json.video.proxy : `https://am.izzxd.my.id${json.video.proxy}`;
+    }
     
     if (!videoUrl) {
-        throw new Error('Video tidak dapat diproses. Pastikan link valid dan bukan video private.');
+        throw new Error('Video tidak dapat diproses. Pastikan link valid dan bukan video private.')
     }
 
     // 2. AMBIL DATA LAINNYA
@@ -83,7 +97,6 @@ export async function GET(req: Request) {
     const s = vData.stats || vData.statistics || json.stats || {};
     const views = s.play_count || s.views || 0;
     const likes = s.digg_count || s.likes || 0;
-    // TAMBAHAN: Cek json.comments secara langsung sesuai JSON
     const comments = s.comment_count || s.comments || json.comments || 0;
 
     const mData = vData.music || {};
@@ -98,7 +111,6 @@ export async function GET(req: Request) {
     const presets = Array.isArray(json.presets) ? json.presets.map((p: any) => ({
         url: p.url || '',
         title: p.title || 'Alight Motion Preset',
-        // TAMBAHAN: Di JSON Anda size disimpan di 'type' (contoh: "5mb")
         size: p.size || p.type || 'Unknown', 
         author: p.author || p.detail || authorName,
         thumb: p.thumb || p.cover || vData.cover || null
