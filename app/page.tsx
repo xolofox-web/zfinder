@@ -92,15 +92,20 @@ export default function HomePage() {
         
         if (!res.ok || !json.ok) throw new Error(json.error || 'Gagal mengekstrak video')
         
-        const vData = json.video || {};
-        
+        // Backend bisa balikin bentuk baru (field di level atas) atau bentuk lama (dibungkus "data").
+        // Digabung di sini biar frontend nggak gampang jebol lagi kalau bentuk respons berubah.
+        const dataWrap = json.data || {};
+        const vData = json.video || dataWrap.video || {};
+
         const videoUrl = 
             getDeepUrl(vData.play) || 
             getDeepUrl(vData.hdplay) || 
             getDeepUrl(vData.play_addr) || 
             getDeepUrl(vData.download_addr) || 
             getDeepUrl(vData) || 
-            getDeepUrl(json.play);
+            getDeepUrl(json.play) ||
+            getDeepUrl(dataWrap.rawVideoUrl) ||
+            getDeepUrl(dataWrap.play);
 
         if (!videoUrl) {
             throw new Error('Server API gagal mengambil link video. Coba link lain atau beberapa saat lagi.');
@@ -109,21 +114,22 @@ export default function HomePage() {
         const coverUrl = 
             getDeepUrl(vData.cover) || 
             getDeepUrl(vData.origin_cover) || 
-            getDeepUrl(vData.dynamic_cover);
+            getDeepUrl(vData.dynamic_cover) ||
+            getDeepUrl(dataWrap.cover);
 
-        const rawAuthor = json.author || vData.author || {};
+        const rawAuthor = json.author || vData.author || dataWrap.author || {};
         let authorName = 'Unknown';
         if (typeof rawAuthor === 'string') authorName = rawAuthor;
         else if (rawAuthor.unique_id) authorName = String(rawAuthor.unique_id);
         else if (rawAuthor.uniqueId) authorName = String(rawAuthor.uniqueId);
         else if (rawAuthor.nickname) authorName = String(rawAuthor.nickname);
 
-        const s = vData.stats || vData.statistics || json.stats || {};
+        const s = vData.stats || vData.statistics || json.stats || dataWrap.stats || {};
         const views = s.play_count ?? s.views ?? vData.play_count ?? 0;
         const likes = s.digg_count ?? s.likes ?? vData.digg_count ?? 0;
         const comments = s.comment_count ?? s.comments ?? vData.comment_count ?? 0;
 
-        const rawMusic = vData.music || json.music || {};
+        const rawMusic = vData.music || json.music || dataWrap.music || {};
         let musicAuthor = authorName;
         if (rawMusic.author) {
             musicAuthor = typeof rawMusic.author === 'object' 
@@ -131,7 +137,11 @@ export default function HomePage() {
                 : String(rawMusic.author);
         }
 
-        const safePresets: FoundPreset[] = (Array.isArray(json.presets) ? json.presets : []).map((p: any) => {
+        const presetsSource: any[] = Array.isArray(json.presets)
+            ? json.presets
+            : (Array.isArray(dataWrap.presets) ? dataWrap.presets : []);
+
+        const safePresets: FoundPreset[] = presetsSource.map((p: any) => {
           const pAuthor = p.author || {};
           let pAuthorStr = authorName;
           if (typeof pAuthor === 'string') pAuthorStr = pAuthor;
@@ -314,7 +324,7 @@ export default function HomePage() {
             </div>
           </div>
 
-          {videoResult.video.stats?.comments && Number(videoResult.video.stats.comments) > 0 && (
+          {Number(videoResult.video.stats?.comments || 0) > 0 && (
             <div className="inline-flex items-center gap-1.5 rounded-full border border-[#00D99A]/30 bg-[#00D99A]/10 px-3 py-1 text-[10px] font-medium text-[#00D99A]">
               <Check className="h-3 w-3" /> {videoResult.video.stats.comments} komentar sudah dicek
             </div>
