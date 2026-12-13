@@ -228,21 +228,42 @@ export async function GET(req: Request) {
       thumb: p.thumb || p.cover || vData.cover || null,
     }))
 
+    const musicPayload = {
+      title: mData.title || 'Original Audio',
+      author: musicAuthor,
+      cover: mData.cover || null,
+      url: musicUrl,
+      play_url: musicUrl,
+    }
+    const statsPayload = { views, likes, comments }
+
     return NextResponse.json({
       ok: true,
+      // Bentuk yang dibaca page.tsx: json.video.play, json.author, json.stats, json.music, json.presets.
+      video: {
+        play: videoUrl,
+        hdplay: videoUrl,
+        cover: vData.cover || vData.origin_cover || null,
+        title: typeof vData.title === 'string' ? vData.title : undefined,
+        author: authorName,
+        stats: statsPayload,
+        music: musicPayload,
+      },
+      author: authorName,
+      stats: statsPayload,
+      music: musicPayload,
+      presets,
+      presetSource, // berguna buat debug: 'field' | 'deep-scan' | 'none'
+
+      // Dipertahankan buat kompatibilitas/testing manual lewat browser (seperti yang kamu tes kemarin).
       data: {
         rawVideoUrl: videoUrl,
         cover: vData.cover || vData.origin_cover || null,
         author: authorName,
-        stats: { views, likes, comments },
-        music: {
-          title: mData.title || 'Original Audio',
-          author: musicAuthor,
-          cover: mData.cover || null,
-          url: musicUrl,
-        },
+        stats: statsPayload,
+        music: musicPayload,
         presets,
-        presetSource, // berguna buat debug: 'field' | 'deep-scan' | 'none'
+        presetSource,
       },
     })
   } catch (error: any) {
