@@ -6,7 +6,7 @@ function extractVideoUrl(data: any): string | null {
   
   // Jika datanya string dan berawalan http & mengandung tiktok/video
   if (typeof data === 'string') {
-    if (data.startsWith('http') && (data.includes('tiktok.com') || data.includes('.mp4'))) {
+    if (data.startsWith('http') && (data.includes('tiktok.com') || data.includes('.mp4') || data.includes('snaptik'))) {
       return data;
     }
     return null;
@@ -22,6 +22,10 @@ function extractVideoUrl(data: any): string | null {
   
   // Jika datanya Object, cek key yang sering dipakai, lalu sisir semua key lainnya
   if (typeof data === 'object') {
+    // TAMBAHAN: Cek key src dan proxy sesuai screenshot JSON API
+    if (data.src) return data.src;
+    if (data.proxy) return data.proxy;
+    
     if (data.play_addr?.url_list?.[0]) return data.play_addr.url_list[0];
     if (data.download_addr?.url_list?.[0]) return data.download_addr.url_list[0];
     if (data.url_list?.[0]) return data.url_list[0];
@@ -54,7 +58,8 @@ export async function GET(req: Request) {
 
     const json = await res.json()
     
-    if (!res.ok || json.status === false) {
+    // TAMBAHAN: Cek json.ok juga
+    if (!res.ok || json.status === false || json.ok === false) {
         throw new Error(json.error || json.message || 'API pusat gagal memproses link ini.')
     }
 
@@ -62,8 +67,6 @@ export async function GET(req: Request) {
     const videoUrl = extractVideoUrl(json);
     
     if (!videoUrl) {
-        // Jika fungsi sisir gagal, kita tampilkan isi JSON aslinya untuk debug (opsional)
-        // throw new Error('URL video tidak ditemukan. Struktur JSON tidak dikenali.');
         throw new Error('Video tidak dapat diproses. Pastikan link valid dan bukan video private.');
     }
 
@@ -80,7 +83,8 @@ export async function GET(req: Request) {
     const s = vData.stats || vData.statistics || json.stats || {};
     const views = s.play_count || s.views || 0;
     const likes = s.digg_count || s.likes || 0;
-    const comments = s.comment_count || s.comments || 0;
+    // TAMBAHAN: Cek json.comments secara langsung sesuai JSON
+    const comments = s.comment_count || s.comments || json.comments || 0;
 
     const mData = vData.music || {};
     let musicUrl = extractVideoUrl(mData); // Gunakan fungsi sisir untuk musik juga
@@ -94,8 +98,9 @@ export async function GET(req: Request) {
     const presets = Array.isArray(json.presets) ? json.presets.map((p: any) => ({
         url: p.url || '',
         title: p.title || 'Alight Motion Preset',
-        size: p.size || 'Unknown',
-        author: p.author || authorName,
+        // TAMBAHAN: Di JSON Anda size disimpan di 'type' (contoh: "5mb")
+        size: p.size || p.type || 'Unknown', 
+        author: p.author || p.detail || authorName,
         thumb: p.thumb || p.cover || vData.cover || null
     })) : [];
 
