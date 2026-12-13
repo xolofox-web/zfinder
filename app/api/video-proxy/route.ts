@@ -11,17 +11,19 @@ export async function GET(req: Request) {
   try {
     const urlObj = new URL(videoUrl)
     
-    // TAMBAHAN: Deteksi asal domain untuk Referer yang tepat agar tidak diblokir
     let referer = 'https://www.tiktok.com/'
     if (urlObj.hostname.includes('snaptik')) referer = 'https://snaptik.fit/'
     if (urlObj.hostname.includes('tiktokcdn')) referer = 'https://www.tiktok.com/'
 
+    // TAMBAHAN: Header Origin & Range agar video tidak diblokir dan bisa di-seek (geser timeline)
     const response = await fetch(videoUrl, {
       headers: {
-        // Trik agar server mengira ini diakses langsung dari web asalnya
         'Referer': referer,
+        'Origin': referer.replace(/\/$/, ''), // Origin harus tanpa trailing slash
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
-        'Accept': '*/*',
+        'Accept': 'video/webm,video/ogg,video/*;q=0.9,application/ogg;q=0.7,audio/*;q=0.6,*/*;q=0.5',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Range': req.headers.get('range') || '', // Teruskan request Range untuk fitur seek
       },
     })
 
