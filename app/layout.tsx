@@ -5,7 +5,7 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter', display: 'swap' })
 
 export const metadata: Metadata = {
-  title: 'Zfinder — Alight Motion Preset Extractor',
+  title: 'AMFinder — Alight Motion Preset Extractor',
   description: 'Ekstrak dan unduh preset Alight Motion dari video TikTok dan Instagram.',
 }
 
@@ -22,20 +22,20 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Header Minimalis */}
         <header className="sticky top-0 z-40 border-b border-border/50 bg-bg/80 backdrop-blur-md">
           <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
-            <a href="/" className="flex items-center gap-2.5 text-lg font-bold tracking-tight text-white">
-              
-              {/* LOGO BARU MENGGUNAKAN GAMBAR */}
-              <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-md bg-[#111]">
-                <img 
-                  src="/logo.png" 
-                  alt="Zfinder Logo" 
-                  className="h-full w-full object-contain" 
-                />
+            <a href="/" className="flex items-center gap-2 text-lg font-bold tracking-tight">
+              <div className="flex h-7 w-7 items-center justify-center rounded-md bg-accent text-black">
+                <svg className="h-4 w-4" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 3.8l7.5 15.2H4.5L12 5.8z"/></svg>
               </div>
-              
-              Zfinder
+              AMFinder
             </a>
-            {/* Tombol Donasi sudah dihapus sesuai permintaan */}
+            <a 
+              href="https://whatsapp.com/channel/0029VbDyL6d9RZAh3JjEM325" 
+              target="_blank" 
+              rel="noreferrer"
+              className="rounded-full border border-border bg-surface px-4 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-border"
+            >
+              Donasi
+            </a>
           </div>
         </header>
 
