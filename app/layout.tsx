@@ -22,28 +22,30 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         {/* Header Minimalis */}
         <header className="sticky top-0 z-40 border-b border-border/50 bg-bg/80 backdrop-blur-md">
           <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-4">
-            <a href="/" className="flex items-center gap-2.5 text-xl font-bold tracking-tight">
+            <a href="/" className="flex items-center gap-3 text-lg font-bold tracking-tight">
               
-              {/* LOGO Z (SVG MURNI) */}
-              <svg 
-                viewBox="0 0 100 100" 
-                className="h-8 w-8" 
-                fill="none" 
-                xmlns="http://www.w3.org/2000/svg"
-              >
-                {/* Bagian Atas Kiri (Putih) */}
-                <path d="M30 20 L60 20 L40 40 L10 40 Z" fill="#FFFFFF" />
-                {/* Bagian Atas Kanan (Abu Gelap) */}
-                <path d="M65 20 L75 20 L55 40 L45 40 Z" fill="#2A2A2A" />
-                {/* Bagian Bawah Kiri (Abu Gelap) */}
-                <path d="M25 60 L35 60 L15 80 L5 80 Z" fill="#2A2A2A" />
-                {/* Bagian Bawah Kanan (Putih) */}
-                <path d="M35 60 L65 60 L45 80 L15 80 Z" fill="#FFFFFF" />
-              </svg>
-
+              {/* LOGO BARU: Kotak Hitam dengan Ikon SVG Huruf Z */}
+              <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#111] border border-[#252525] text-white">
+                <svg 
+                  className="h-5 w-5" 
+                  viewBox="0 0 24 24" 
+                  fill="currentColor"
+                >
+                  <path d="M6 5h14v4l-9 6h9v4H6v-4l9-6H6V5z" />
+                </svg>
+              </div>
+              
               Zfinder
             </a>
-            {/* Tombol Donasi dihapus sesuai permintaan desain sebelumnya */}
+            
+            <a 
+              href="https://whatsapp.com/channel/0029VbDyL6d9RZAh3JjEM325" 
+              target="_blank" 
+              rel="noreferrer"
+              className="rounded-full border border-border bg-surface px-4 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-border"
+            >
+              Donasi
+            </a>
           </div>
         </header>
 
