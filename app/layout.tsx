@@ -39,7 +39,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </a>
             
             <a 
-              href="https://whatsapp.com/channel/0029VbDyL6d9RZAh3JjEM325" 
+              href="https://zyxellvar.my.id" 
               target="_blank" 
               rel="noreferrer"
               className="rounded-full border border-border bg-surface px-4 py-1.5 text-xs font-semibold text-primary transition-colors hover:bg-border"
