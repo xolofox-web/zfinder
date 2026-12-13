@@ -9,10 +9,17 @@ export async function GET(req: Request) {
   }
 
   try {
+    const urlObj = new URL(videoUrl)
+    
+    // TAMBAHAN: Deteksi asal domain untuk Referer yang tepat agar tidak diblokir
+    let referer = 'https://www.tiktok.com/'
+    if (urlObj.hostname.includes('snaptik')) referer = 'https://snaptik.fit/'
+    if (urlObj.hostname.includes('tiktokcdn')) referer = 'https://www.tiktok.com/'
+
     const response = await fetch(videoUrl, {
       headers: {
-        // Trik agar server TikTok mengira ini diakses dari TikTok langsung
-        'Referer': 'https://www.tiktok.com/',
+        // Trik agar server mengira ini diakses langsung dari web asalnya
+        'Referer': referer,
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         'Accept': '*/*',
       },
