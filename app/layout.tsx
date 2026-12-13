@@ -26,7 +26,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
               <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-[#00D99A] text-black">
                 <svg className="h-5 w-5" fill="currentColor" viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 3.8l7.5 15.2H4.5L12 5.8z"/></svg>
               </div>
-              AMFinder
+              Zfinder
             </a>
           </div>
         </header>
