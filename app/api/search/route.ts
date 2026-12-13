@@ -1,35 +1,28 @@
 import { NextResponse } from 'next/server'
-import { fetchPresetXml, AM_BASE_URL } from '@/lib/am-client'
-import { parsePresetXml } from '@/lib/parse-xml'
-
-export const runtime = 'nodejs'
 
 export async function GET(req: Request) {
-  const target = new URL(req.url).searchParams.get('url')?.trim()
+  const { searchParams } = new URL(req.url)
+  const query = searchParams.get('q')
 
-  if (!target) {
-    return NextResponse.json({ ok: false, error: 'Parameter url wajib' }, { status: 400 })
-  }
-  if (target.length > 1000) {
-    return NextResponse.json({ ok: false, error: 'URL terlalu panjang' }, { status: 400 })
+  if (!query) {
+    return NextResponse.json({ ok: false, error: 'Query wajib diisi' }, { status: 400 })
   }
 
   try {
-    const { xml, name } = await fetchPresetXml(target)
-    if (!xml) throw new Error('XML kosong dari upstream')
-
-    const parsed = parsePresetXml(xml, AM_BASE_URL, name)
-    return NextResponse.json({
-      ok: true,
-      target,
-      ...parsed,
-      // Kirim hanya preview — XML penuh bisa ratusan KB.
-      xmlPreview: xml.slice(0, 400) + (xml.length > 400 ? '…' : ''),
+    const res = await fetch(`https://am.izzxd.my.id/api/search?q=${encodeURIComponent(query)}`, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        'Referer': 'https://am.izzxd.my.id/'
+      },
+      next: { revalidate: 30 } // Cache selama 30 detik
     })
-  } catch (e) {
-    return NextResponse.json(
-      { ok: false, error: e instanceof Error ? e.message : 'Gagal ambil preset' },
-      { status: 502 }
-    )
+
+    if (!res.ok) throw new Error(`API Pusat Error: ${res.status}`)
+    
+    const json = await res.json()
+    return NextResponse.json({ ok: true, items: json.items || [] })
+    
+  } catch (error: any) {
+    return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
   }
 }
