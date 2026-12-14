@@ -638,10 +638,10 @@ export default function HomePage() {
           <div className="mx-auto max-w-2xl text-center">
             <h2 className="text-2xl font-bold tracking-tight">Kontak</h2>
             <p className="mt-4 text-[15px] leading-relaxed text-white/55">
-              Nemu bug atau punya saran buat ZFinder? Laporkan lewat GitHub repo-nya.
+              Nemu bug atau punya saran buat ZFinder? Laporkan lewat whatsapp.
             </p>
             <a
-              href="https://github.com/xolofox-web/zfinder"
+              href="https://wa.me/zyxellcore"
               target="_blank"
               rel="noreferrer"
               className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
