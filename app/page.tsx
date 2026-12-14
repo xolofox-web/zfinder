@@ -163,7 +163,7 @@ function VideoPlayer({
 }
 
 // Ganti dengan link donasi kamu (Saweria, Trakteer, dll).
-const DONASI_URL = '#'
+const DONASI_URL = 'https://zyxellvar.my.id'
 
 const NAV_ITEMS = [
   { id: 'beranda', label: 'Beranda' },
