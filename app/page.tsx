@@ -36,6 +36,9 @@ const safeNumber = (val: any): string => {
   return isNaN(num) ? '-' : num.toLocaleString('id-ID');
 }
 
+// Pastikan handle hanya punya satu "@" (backend kadang sudah mengirim "@username").
+const handle = (name?: string): string => `@${String(name ?? '').trim().replace(/^@+/, '')}`
+
 // Player kustom: ukuran mengikuti skala asli video (bukan dipaksa 9:16),
 // tombol pause / suara / fullscreen berbentuk bulat seperti desain referensi.
 function VideoPlayer({
@@ -584,7 +587,7 @@ export default function HomePage() {
 
                   <div className="space-y-5">
                     <div>
-                      <p className="text-[15px] font-medium">@{videoResult.video.author}</p>
+                      <p className="text-[15px] font-medium">{handle(videoResult.video.author)}</p>
                       <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-white/50">
                         <span>{safeNumber(videoResult.video.stats?.views)} dilihat</span>
                         <span>{safeNumber(videoResult.video.stats?.likes)} suka</span>
@@ -656,7 +659,7 @@ export default function HomePage() {
                                   preset.size || preset.source === 'Dari pemilik video' ? 'mt-4' : ''
                                 } text-sm text-white/50`}
                               >
-                                @{preset.author}
+                                {handle(preset.author)}
                                 {preset.source === 'Dari komentar' ? ` · ${preset.source}` : ''}
                               </p>
 
@@ -711,7 +714,7 @@ export default function HomePage() {
                         </div>
                         <div className="min-w-0 flex-1">
                           <p className="truncate text-sm font-medium">{item.title}</p>
-                          <p className="truncate text-xs text-white/50">@{item.author} · {item.platform}</p>
+                          <p className="truncate text-xs text-white/50">{handle(item.author)} · {item.platform}</p>
                         </div>
                         <a
                           href={item.url}
