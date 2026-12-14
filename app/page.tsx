@@ -162,6 +162,9 @@ function VideoPlayer({
   )
 }
 
+// Ganti dengan link donasi kamu (Saweria, Trakteer, dll).
+const DONASI_URL = '#'
+
 const NAV_ITEMS = [
   { id: 'beranda', label: 'Beranda' },
   { id: 'fitur', label: 'Fitur' },
@@ -389,8 +392,8 @@ export default function HomePage() {
 
       <header className="sticky top-0 z-40 border-b border-white/10 bg-black/90 backdrop-blur">
         <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5">
-          <a href="#beranda" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">
-            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-white text-xs font-bold text-black">Z</span>
+          <a href="#beranda" className="flex items-center gap-2.5 text-[15px] font-semibold tracking-tight">
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-white/10 bg-white/[0.06] text-sm font-bold">Z</span>
             ZFinder
           </a>
 
@@ -410,11 +413,12 @@ export default function HomePage() {
 
           <div className="flex items-center gap-2">
             <a
-              href="#beranda"
-              onClick={focusSearch}
-              className="hidden items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium transition-colors duration-150 hover:bg-white/10 sm:flex"
+              href={DONASI_URL}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
             >
-              Mulai Sekarang <ArrowRight className="h-3.5 w-3.5" />
+              Donasi
             </a>
             <button
               type="button"
@@ -805,7 +809,7 @@ export default function HomePage() {
               rel="noreferrer"
               className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
             >
-              Whatsapp <ExternalLink className="h-3.5 w-3.5" />
+              whatsapp <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         </section>
