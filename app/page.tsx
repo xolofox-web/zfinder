@@ -4,11 +4,11 @@ import { useState, useRef, useEffect } from 'react'
 import {
   Search, X, Copy, ExternalLink, Music, Download, Info,
   Zap, ShieldCheck, Smartphone, ArrowRight, Menu, Loader2,
-  Play, Pause, Volume2, VolumeX, Maximize,
+  Play, Pause, Volume2, VolumeX, Maximize, ArrowUpRight,
 } from 'lucide-react'
 
 type Item = { id: string; url: string; title?: string; author?: string; thumb?: string; platform?: string }
-type FoundPreset = { url: string; title?: string; size?: string; author?: string; thumb?: string }
+type FoundPreset = { url: string; title?: string; size?: string; author?: string; thumb?: string; source?: string }
 type VideoData = {
   play?: string; cover?: string; title?: string; author?: string;
   stats?: { views?: number | string; likes?: number | string; comments?: number | string };
@@ -330,12 +330,19 @@ export default function HomePage() {
           if (typeof pAuthor === 'string') pAuthorStr = pAuthor;
           else if (pAuthor.unique_id) pAuthorStr = String(pAuthor.unique_id);
 
+          // Label asal link: "Dari pemilik video" / "Dari komentar" (hanya tampil kalau backend mengirim info asalnya)
+          const rawSource = String(p.source ?? p.from ?? p.origin ?? '').toLowerCase();
+          let sourceLabel: string | undefined;
+          if (/comment|komentar/.test(rawSource)) sourceLabel = 'Dari komentar';
+          else if (/owner|author|caption|desc|pemilik/.test(rawSource)) sourceLabel = 'Dari pemilik video';
+
           return {
             url: String(p.url || ''),
             title: String(p.title || 'Alight Motion Preset'),
-            size: String(p.size || 'Unknown'),
+            size: p.size ? String(p.size) : undefined,
             author: pAuthorStr,
-            thumb: getDeepUrl(p.thumb) || getDeepUrl(p.cover) || coverUrl 
+            thumb: getDeepUrl(p.thumb) || getDeepUrl(p.cover) || coverUrl,
+            source: sourceLabel
           }
         });
 
@@ -623,35 +630,56 @@ export default function HomePage() {
                           Preset Alight Motion belum ditemukan untuk video ini. Coba link lain.
                         </p>
                       ) : (
-                        <ul className="divide-y divide-white/10">
+                        <ul className="space-y-4">
                           {videoResult.presets.map((preset, idx) => (
-                            <li key={idx} className="flex items-center gap-3 py-3">
-                              <div className="h-11 w-11 shrink-0 overflow-hidden rounded-md bg-white/[0.06]">
-                                {preset.thumb && (
-                                  <img src={preset.thumb} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                                )}
-                              </div>
-                              <div className="min-w-0 flex-1">
-                                <p className="truncate text-sm font-medium">{preset.title}</p>
-                                <p className="truncate text-xs text-white/50">{preset.size} · @{preset.author}</p>
-                              </div>
-                              <div className="flex shrink-0 items-center gap-1">
-                                <button
-                                  onClick={() => handleCopy(preset.url)}
-                                  aria-label="Salin link preset"
-                                  className="rounded-md p-2 text-white/50 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
-                                >
-                                  <Copy className="h-4 w-4" />
-                                </button>
+                            <li
+                              key={idx}
+                              className="rounded-2xl border border-white/10 bg-white/[0.02] p-4 sm:p-5"
+                            >
+                              {(preset.size || preset.source === 'Dari pemilik video') && (
+                                <div className="flex flex-wrap gap-2">
+                                  {preset.size && (
+                                    <span className="rounded-lg bg-white px-3 py-1.5 text-xs font-semibold text-black">
+                                      {preset.size}
+                                    </span>
+                                  )}
+                                  {preset.source === 'Dari pemilik video' && (
+                                    <span className="rounded-lg border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs font-semibold text-white/90">
+                                      {preset.source}
+                                    </span>
+                                  )}
+                                </div>
+                              )}
+
+                              <p
+                                className={`${
+                                  preset.size || preset.source === 'Dari pemilik video' ? 'mt-4' : ''
+                                } text-sm text-white/50`}
+                              >
+                                @{preset.author}
+                                {preset.source === 'Dari komentar' ? ` · ${preset.source}` : ''}
+                              </p>
+
+                              <p className="mt-3 break-all font-mono text-xs leading-relaxed text-white/50">
+                                {preset.url}
+                              </p>
+
+                              <div className="mt-4 flex flex-wrap items-center gap-2.5">
                                 <a
                                   href={preset.url}
                                   target="_blank"
                                   rel="noreferrer"
-                                  aria-label="Buka preset"
-                                  className="rounded-md p-2 text-white/50 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
+                                  className="inline-flex items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors duration-150 hover:bg-white/90"
                                 >
-                                  <ExternalLink className="h-4 w-4" />
+                                  Buka preset <ArrowUpRight className="h-4 w-4" />
                                 </a>
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopy(preset.url)}
+                                  className="inline-flex items-center gap-2 rounded-full border border-white/15 bg-transparent px-5 py-2.5 text-sm font-semibold text-white transition-colors duration-150 hover:bg-white/10"
+                                >
+                                  <Copy className="h-4 w-4" /> Salin
+                                </button>
                               </div>
                             </li>
                           ))}
@@ -774,7 +802,7 @@ export default function HomePage() {
               rel="noreferrer"
               className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
             >
-              whatsapp <ExternalLink className="h-3.5 w-3.5" />
+              Buka GitHub <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         </section>
