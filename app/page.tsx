@@ -4,6 +4,7 @@ import { useState, useRef, useEffect } from 'react'
 import {
   Search, X, Copy, ExternalLink, Music, Download, Info,
   Zap, ShieldCheck, Smartphone, ArrowRight, Menu, Loader2,
+  Play, Pause, Volume2, VolumeX, Maximize,
 } from 'lucide-react'
 
 type Item = { id: string; url: string; title?: string; author?: string; thumb?: string; platform?: string }
@@ -33,6 +34,129 @@ const safeNumber = (val: any): string => {
   if (val === undefined || val === null || val === '' || Number(val) === 0) return '-';
   const num = Number(val);
   return isNaN(num) ? '-' : num.toLocaleString('id-ID');
+}
+
+// Player kustom: ukuran mengikuti skala asli video (bukan dipaksa 9:16),
+// tombol pause / suara / fullscreen berbentuk bulat seperti desain referensi.
+function VideoPlayer({
+  src, poster, onRatio,
+}: {
+  src: string
+  poster?: string
+  onRatio?: (ratio: number) => void
+}) {
+  const wrapRef = useRef<HTMLDivElement>(null)
+  const videoRef = useRef<HTMLVideoElement>(null)
+  const [ratio, setRatio] = useState<number | null>(null)
+  const [playing, setPlaying] = useState(false)
+  const [muted, setMuted] = useState(false)
+  const [progress, setProgress] = useState(0)
+
+  const togglePlay = () => {
+    const v = videoRef.current
+    if (!v) return
+    if (v.paused) v.play().catch(() => {})
+    else v.pause()
+  }
+
+  const toggleMute = () => {
+    const v = videoRef.current
+    if (!v) return
+    v.muted = !v.muted
+    setMuted(v.muted)
+  }
+
+  const toggleFullscreen = () => {
+    const el = wrapRef.current
+    if (!el) return
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {})
+    else el.requestFullscreen?.().catch(() => {})
+  }
+
+  const seek = (e: React.MouseEvent<HTMLDivElement>) => {
+    const v = videoRef.current
+    if (!v || !v.duration) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    v.currentTime = ((e.clientX - rect.left) / rect.width) * v.duration
+  }
+
+  const circleBtn =
+    'flex h-11 w-11 items-center justify-center rounded-full bg-black/60 text-white backdrop-blur-md transition-colors duration-150 hover:bg-black/80'
+
+  return (
+    <div
+      ref={wrapRef}
+      className="group relative mx-auto w-full overflow-hidden rounded-2xl border border-white/10 bg-black"
+      style={{ aspectRatio: ratio ? String(ratio) : '16 / 9' }}
+    >
+      <video
+        ref={videoRef}
+        key={src}
+        src={src}
+        poster={poster || undefined}
+        playsInline
+        preload="metadata"
+        onClick={togglePlay}
+        onLoadedMetadata={(e) => {
+          const v = e.currentTarget
+          if (v.videoWidth && v.videoHeight) {
+            const r = v.videoWidth / v.videoHeight
+            setRatio(r)
+            onRatio?.(r)
+          }
+        }}
+        onPlay={() => setPlaying(true)}
+        onPause={() => setPlaying(false)}
+        onVolumeChange={(e) => setMuted(e.currentTarget.muted)}
+        onTimeUpdate={(e) => {
+          const v = e.currentTarget
+          setProgress(v.duration ? (v.currentTime / v.duration) * 100 : 0)
+        }}
+        className="h-full w-full cursor-pointer bg-black object-contain"
+      >
+        Browser Anda tidak mendukung video.
+      </video>
+
+      <button
+        type="button"
+        onClick={toggleFullscreen}
+        aria-label="Layar penuh"
+        className={`${circleBtn} absolute right-3 top-3`}
+      >
+        <Maximize className="h-[18px] w-[18px]" />
+      </button>
+
+      <div className="absolute bottom-4 left-3 flex items-center gap-2">
+        <button
+          type="button"
+          onClick={togglePlay}
+          aria-label={playing ? 'Jeda' : 'Putar'}
+          className={circleBtn}
+        >
+          {playing ? <Pause className="h-[18px] w-[18px] fill-white" /> : <Play className="h-[18px] w-[18px] fill-white" />}
+        </button>
+        <button
+          type="button"
+          onClick={toggleMute}
+          aria-label={muted ? 'Aktifkan suara' : 'Matikan suara'}
+          className={circleBtn}
+        >
+          {muted ? <VolumeX className="h-[18px] w-[18px]" /> : <Volume2 className="h-[18px] w-[18px]" />}
+        </button>
+      </div>
+
+      <div
+        onClick={seek}
+        className="absolute inset-x-0 bottom-0 h-2 cursor-pointer bg-white/10"
+        role="progressbar"
+        aria-valuenow={Math.round(progress)}
+        aria-valuemin={0}
+        aria-valuemax={100}
+      >
+        <div className="h-[3px] bg-emerald-400" style={{ width: `${progress}%` }} />
+      </div>
+    </div>
+  )
 }
 
 const NAV_ITEMS = [
@@ -75,6 +199,7 @@ export default function HomePage() {
   const [toast, setToast] = useState<string | null>(null)
   const [activeSection, setActiveSection] = useState('beranda')
   const [mobileNavOpen, setMobileNavOpen] = useState(false)
+  const [videoRatio, setVideoRatio] = useState<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -123,6 +248,7 @@ export default function HomePage() {
     setError(null)
     setSearchResults(null)
     setVideoResult(null)
+    setVideoRatio(null)
 
     try {
       if (tab === 'search') {
@@ -432,19 +558,21 @@ export default function HomePage() {
 
             {videoResult && !loading && (
               <div className="border-t border-white/10 py-10">
-                <div className="grid gap-8 sm:grid-cols-[220px_1fr]">
-                  <div className="mx-auto w-full max-w-[220px] overflow-hidden rounded-lg border border-white/10 bg-black sm:mx-0">
-                    <video
-                      key={videoResult.video.play}
+                <div
+                  className={`grid gap-8 ${
+                    videoRatio && videoRatio > 1 ? '' : 'sm:grid-cols-[minmax(220px,300px)_1fr]'
+                  }`}
+                >
+                  <div
+                    className={`mx-auto w-full ${
+                      videoRatio && videoRatio > 1 ? 'max-w-full' : 'max-w-[300px] sm:mx-0'
+                    }`}
+                  >
+                    <VideoPlayer
                       src={videoResult.video.play as string}
-                      poster={(videoResult.video.cover || '') as string}
-                      controls
-                      playsInline
-                      preload="metadata"
-                      className="aspect-[9/16] w-full object-cover"
-                    >
-                      Browser Anda tidak mendukung video.
-                    </video>
+                      poster={videoResult.video.cover}
+                      onRatio={setVideoRatio}
+                    />
                   </div>
 
                   <div className="space-y-5">
@@ -646,7 +774,7 @@ export default function HomePage() {
               rel="noreferrer"
               className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
             >
-              whatsapp <ExternalLink className="h-3.5 w-3.5" />
+              Buka GitHub <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         </section>
