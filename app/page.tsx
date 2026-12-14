@@ -3,7 +3,7 @@
 import { useState, useRef, useEffect } from 'react'
 import {
   Search, X, Copy, ExternalLink, Music, Download, Info,
-  Zap, ShieldCheck, Smartphone, ArrowRight, Menu,
+  Zap, ShieldCheck, Smartphone, ArrowRight, Menu, Loader2,
 } from 'lucide-react'
 
 type Item = { id: string; url: string; title?: string; author?: string; thumb?: string; platform?: string }
@@ -337,8 +337,9 @@ export default function HomePage() {
                 <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => { setTab('video'); setError(null) }}
-                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 ${
+                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
                       tab === 'video' ? 'bg-white text-black' : 'text-white/50 hover:text-white'
                     }`}
                   >
@@ -346,8 +347,9 @@ export default function HomePage() {
                   </button>
                   <button
                     type="button"
+                    disabled={loading}
                     onClick={() => { setTab('search'); setError(null) }}
-                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 ${
+                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 disabled:cursor-not-allowed disabled:opacity-50 ${
                       tab === 'search' ? 'bg-white text-black' : 'text-white/50 hover:text-white'
                     }`}
                   >
@@ -368,10 +370,11 @@ export default function HomePage() {
                   onChange={(e) => setQ(e.target.value)}
                   placeholder={tab === 'video' ? 'Tempel link TikTok atau Instagram...' : 'Cari preset yang kamu inginkan...'}
                   aria-label={tab === 'video' ? 'Link video' : 'Judul lagu atau preset'}
-                  className="w-full bg-transparent px-3 py-2.5 text-sm text-white placeholder-white/35 outline-none"
+                  disabled={loading}
+                  className="w-full bg-transparent px-3 py-2.5 text-sm text-white placeholder-white/35 outline-none disabled:cursor-not-allowed disabled:opacity-50"
                   autoComplete="off"
                 />
-                {q && (
+                {q && !loading && (
                   <button
                     type="button"
                     onClick={() => { setQ(''); inputRef.current?.focus() }}
@@ -384,9 +387,16 @@ export default function HomePage() {
                 <button
                   type="submit"
                   disabled={loading || !q.trim()}
-                  className="shrink-0 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors duration-150 hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
+                  className="flex shrink-0 items-center gap-2 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors duration-150 hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-60"
                 >
-                  {loading ? 'Mencari...' : 'Cari'}
+                  {loading ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Mencari...
+                    </>
+                  ) : (
+                    'Cari'
+                  )}
                 </button>
               </form>
             </div>
@@ -407,10 +417,16 @@ export default function HomePage() {
             )}
 
             {loading && (
-              <div className="animate-pulse space-y-3 border-t border-white/10 py-10">
-                <div className="mx-auto h-44 w-full max-w-[220px] rounded-lg bg-white/[0.06]" />
-                <div className="mx-auto h-4 w-1/3 rounded bg-white/[0.06]" />
-                <div className="mx-auto h-4 w-1/2 rounded bg-white/[0.06]" />
+              <div className="border-t border-white/10 py-10" role="status" aria-live="polite">
+                <div className="mb-5 flex items-center justify-center gap-2 text-sm text-white/60">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span>Mencari preset...</span>
+                </div>
+                <div className="animate-pulse space-y-3">
+                  <div className="mx-auto h-44 w-full max-w-[220px] rounded-lg bg-white/[0.06]" />
+                  <div className="mx-auto h-4 w-1/3 rounded bg-white/[0.06]" />
+                  <div className="mx-auto h-4 w-1/2 rounded bg-white/[0.06]" />
+                </div>
               </div>
             )}
 
