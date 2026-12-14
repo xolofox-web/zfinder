@@ -1,7 +1,10 @@
 'use client'
 
-import { useState, useRef } from 'react'
-import { Search, X, Copy, Check, ExternalLink, Heart, Eye, MessageCircle, Music, Download, Link as LinkIcon, Info } from 'lucide-react'
+import { useState, useRef, useEffect } from 'react'
+import {
+  Search, X, Copy, ExternalLink, Music, Download, Info,
+  Zap, ShieldCheck, Smartphone, ArrowRight, Menu,
+} from 'lucide-react'
 
 type Item = { id: string; url: string; title?: string; author?: string; thumb?: string; platform?: string }
 type FoundPreset = { url: string; title?: string; size?: string; author?: string; thumb?: string }
@@ -32,16 +35,65 @@ const safeNumber = (val: any): string => {
   return isNaN(num) ? '-' : num.toLocaleString('id-ID');
 }
 
+const NAV_ITEMS = [
+  { id: 'beranda', label: 'Beranda' },
+  { id: 'fitur', label: 'Fitur' },
+  { id: 'tentang', label: 'Tentang' },
+  { id: 'faq', label: 'FAQ' },
+  { id: 'kontak', label: 'Kontak' },
+]
+
+const FEATURES = [
+  { icon: Zap, title: 'Pencarian Cepat', desc: 'Temukan preset yang kamu butuhkan dengan proses pencarian yang praktis.' },
+  { icon: ShieldCheck, title: 'Aman & Terpercaya', desc: 'Nikmati pengalaman mencari preset dengan sistem yang dirancang untuk menjaga keamanan pengguna.' },
+  { icon: Smartphone, title: 'Akses di Mana Saja', desc: 'Gunakan ZFinder dengan nyaman melalui berbagai perangkat.' },
+]
+
+// Catatan: angka di mockup awal (100% / 24/7 / Jutaan Pengguna) adalah contoh generik yang
+// belum terverifikasi, jadi diganti dengan fakta produk yang memang benar — bukan metrik rekaan.
+const STATS = [
+  { value: 'Gratis', label: 'Tanpa biaya langganan' },
+  { value: 'Real-time', label: 'Hasil pencarian langsung' },
+  { value: '2 Platform', label: 'TikTok & Instagram' },
+]
+
+const FAQS = [
+  { q: 'Apa itu ZFinder?', a: 'ZFinder adalah alat untuk menemukan link preset Alight Motion dari video TikTok atau Instagram, atau lewat judul lagu.' },
+  { q: 'Platform apa saja yang didukung?', a: 'Saat ini ZFinder mendukung pencarian lewat link TikTok dan Instagram, serta pencarian berdasarkan judul lagu.' },
+  { q: 'Apakah ZFinder berbayar?', a: 'Tidak. ZFinder bisa digunakan secara gratis.' },
+  { q: 'Kenapa presetnya tidak ketemu?', a: 'Preset hanya bisa ditemukan kalau pembuat video mencantumkan link preset-nya di deskripsi atau komentar. Kalau nggak dicantumkan, ZFinder nggak bisa menampilkannya.' },
+]
+
 export default function HomePage() {
   const [tab, setTab] = useState<'video' | 'search'>('video')
   const [q, setQ] = useState('')
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  
+
   const [searchResults, setSearchResults] = useState<Item[] | null>(null)
   const [videoResult, setVideoResult] = useState<{ video: VideoData, presets: FoundPreset[] } | null>(null)
   const [toast, setToast] = useState<string | null>(null)
+  const [activeSection, setActiveSection] = useState('beranda')
+  const [mobileNavOpen, setMobileNavOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
+
+  useEffect(() => {
+    const sections = NAV_ITEMS
+      .map((n) => document.getElementById(n.id))
+      .filter((el): el is HTMLElement => el !== null)
+    if (sections.length === 0) return
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (entry.isIntersecting) setActiveSection(entry.target.id)
+        })
+      },
+      { rootMargin: '-35% 0px -55% 0px' }
+    )
+    sections.forEach((s) => observer.observe(s))
+    return () => observer.disconnect()
+  }, [])
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -55,6 +107,11 @@ export default function HomePage() {
     } catch (err) {
       showToast('Gagal menyalin link')
     }
+  }
+
+  const focusSearch = () => {
+    setMobileNavOpen(false)
+    setTimeout(() => inputRef.current?.focus(), 450)
   }
 
   async function handleSearch(e: React.FormEvent) {
@@ -187,270 +244,410 @@ export default function HomePage() {
     }
   }
 
-  return (
-    <div className="mx-auto max-w-2xl animate-fade-in space-y-8 pt-4 pb-12">
-      
-      {toast && (
-        <div className="fixed top-4 right-4 z-[100] flex w-[calc(100vw-2rem)] max-w-sm animate-slide-in-right items-start gap-3 rounded-xl border border-[rgba(255,255,255,0.1)] bg-[#111]/95 p-4 shadow-[0_8px_30px_rgb(0,0,0,0.5)] backdrop-blur-md sm:w-auto">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#00D99A]/10 text-[#00D99A]">
-            <Info className="h-4 w-4" />
-          </div>
-          <div className="flex flex-col gap-1 pr-6">
-            <h4 className="text-sm font-semibold text-[#F5F5F5]">Informasi</h4>
-            <p className="text-xs text-[#929292] leading-relaxed">{toast}</p>
-          </div>
-          <button onClick={() => setToast(null)} className="absolute right-3 top-3 rounded-full p-1 text-[#666] transition-colors hover:bg-[#222] hover:text-[#F5F5F5]">
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-      )}
+  const hasResult = Boolean(searchResults || videoResult || error)
 
-      <header className="space-y-3">
-        <div className="inline-block rounded-full border border-[#00D99A]/30 bg-[#00D99A]/10 px-3 py-1 text-[10px] font-bold tracking-widest text-[#00D99A] uppercase">
-          Preset Finder
+  return (
+    <div className="min-h-screen bg-black text-white">
+      {/* eslint-disable-next-line react/no-unknown-property */}
+      <style>{`html { scroll-behavior: smooth; }`}</style>
+
+      <header className="sticky top-0 z-40 border-b border-white/10 bg-black/90 backdrop-blur">
+        <div className="mx-auto flex h-16 max-w-6xl items-center justify-between px-5">
+          <a href="#beranda" className="flex items-center gap-2 text-[15px] font-semibold tracking-tight">
+            <span className="flex h-7 w-7 items-center justify-center rounded-md bg-white text-xs font-bold text-black">Z</span>
+            ZFinder
+          </a>
+
+          <nav className="hidden items-center gap-7 text-sm md:flex">
+            {NAV_ITEMS.map((item) => (
+              <a
+                key={item.id}
+                href={`#${item.id}`}
+                className={`transition-colors duration-150 ${
+                  activeSection === item.id ? 'text-white' : 'text-white/50 hover:text-white'
+                }`}
+              >
+                {item.label}
+              </a>
+            ))}
+          </nav>
+
+          <div className="flex items-center gap-2">
+            <a
+              href="#beranda"
+              onClick={focusSearch}
+              className="hidden items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-4 py-2 text-sm font-medium transition-colors duration-150 hover:bg-white/10 sm:flex"
+            >
+              Mulai Sekarang <ArrowRight className="h-3.5 w-3.5" />
+            </a>
+            <button
+              type="button"
+              onClick={() => setMobileNavOpen((v) => !v)}
+              aria-label="Buka menu"
+              className="rounded-md p-2 text-white/70 hover:text-white md:hidden"
+            >
+              <Menu className="h-5 w-5" />
+            </button>
+          </div>
         </div>
-        <h1 className="text-3xl font-extrabold tracking-tight text-[#F5F5F5] sm:text-4xl">
-          Cari Link Preset Alight Motion
-        </h1>
-        <p className="text-sm text-[#929292] max-w-lg leading-relaxed">
-          Tempel link TikTok, YouTube, atau Instagram, atau ketik judul lagunya.
-        </p>
+
+        {mobileNavOpen && (
+          <div className="border-t border-white/10 px-5 py-3 md:hidden">
+            <nav className="flex flex-col gap-3 text-sm">
+              {NAV_ITEMS.map((item) => (
+                <a
+                  key={item.id}
+                  href={`#${item.id}`}
+                  onClick={() => setMobileNavOpen(false)}
+                  className={activeSection === item.id ? 'text-white' : 'text-white/50'}
+                >
+                  {item.label}
+                </a>
+              ))}
+              <a href="#beranda" onClick={focusSearch} className="mt-1 inline-flex w-fit items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-4 py-2 font-medium">
+                Mulai Sekarang <ArrowRight className="h-3.5 w-3.5" />
+              </a>
+            </nav>
+          </div>
+        )}
       </header>
 
-      <div className="space-y-4">
-        <div className="inline-flex rounded-lg border border-[rgba(255,255,255,0.09)] bg-[#111] p-1">
-          <button onClick={() => { setTab('video'); setError(null); }} className={`flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-all ${tab === 'video' ? 'bg-[#1c1c1c] text-[#F5F5F5] shadow-sm' : 'text-[#929292] hover:text-[#F5F5F5]'}`}>
-            <LinkIcon className="h-3.5 w-3.5" /> URL Video
-          </button>
-          <button onClick={() => { setTab('search'); setError(null); }} className={`flex items-center gap-2 rounded-md px-4 py-2 text-xs font-semibold transition-all ${tab === 'search' ? 'bg-[#1c1c1c] text-[#F5F5F5] shadow-sm' : 'text-[#929292] hover:text-[#F5F5F5]'}`}>
-            <Search className="h-3.5 w-3.5" /> Cari Preset
-          </button>
-        </div>
+      <main>
+        <section id="beranda" className="relative overflow-hidden px-5 pb-16 pt-16 sm:pt-24">
+          <svg className="pointer-events-none absolute inset-0 -z-10 h-full w-full opacity-[0.12]" aria-hidden="true">
+            <circle cx="88%" cy="0%" r="340" stroke="white" strokeWidth="1" fill="none" />
+            <circle cx="-5%" cy="70%" r="280" stroke="white" strokeWidth="1" fill="none" />
+            <circle cx="50%" cy="0%" r="520" stroke="white" strokeWidth="1" fill="none" />
+          </svg>
 
-        <form onSubmit={handleSearch} className="space-y-3">
-          <div className="relative flex items-center">
-            {tab === 'video' ? <LinkIcon className="absolute left-4 h-4 w-4 text-[#929292]" /> : <Search className="absolute left-4 h-4 w-4 text-[#929292]" />}
-            <input
-              ref={inputRef}
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder={tab === 'video' ? 'https://vt.tiktok.com/...' : 'Ketik judul lagu atau nama preset...'}
-              className="w-full rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] py-3.5 pl-11 pr-10 text-sm text-[#F5F5F5] placeholder-[#666] outline-none transition-colors focus:border-[#00D99A] focus:ring-1 focus:ring-[#00D99A]"
-              autoComplete="off"
-            />
-            {q && (
-              <button type="button" onClick={() => { setQ(''); inputRef.current?.focus(); }} className="absolute right-3 rounded-full p-1 text-[#929292] hover:bg-[#1c1c1c] hover:text-[#F5F5F5]">
-                <X className="h-4 w-4" />
-              </button>
-            )}
-          </div>
-          <button type="submit" disabled={loading || !q.trim()} className="flex w-full items-center justify-center gap-2 rounded-xl bg-white py-3.5 text-sm font-bold text-black transition-all hover:bg-gray-200 active:scale-[0.98] disabled:opacity-50">
-            {loading ? <span className="flex items-center gap-2"><span className="h-4 w-4 animate-spin rounded-full border-2 border-black border-t-transparent" /> Memproses...</span> : 'Cari Link Preset'}
-          </button>
-        </form>
-      </div>
+          <div className="relative mx-auto max-w-2xl text-center">
+            <span className="inline-block rounded-full border border-white/15 bg-white/[0.04] px-4 py-1.5 text-xs text-white/70">
+              ZFinder · Search Faster
+            </span>
 
-      {!loading && !searchResults && !videoResult && !error && (
-        <div className="flex flex-col items-center justify-center rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] py-16 text-center">
-          <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-[#1c1c1c]">
-            <Search className="h-6 w-6 text-[#929292]" />
-          </div>
-          <h3 className="text-sm font-semibold text-[#F5F5F5]">Hasilnya muncul di sini</h3>
-          <p className="mt-1 text-xs text-[#929292]">Tempel link video atau cari lewat judul lagu buat mulai.</p>
-        </div>
-      )}
+            <h1 className="mt-5 text-[32px] font-bold leading-[1.15] tracking-tight sm:text-[46px]">
+              Cari Preset dengan Lebih Mudah
+            </h1>
+            <p className="mx-auto mt-4 max-w-md text-[15px] leading-relaxed text-white/55">
+              ZFinder membantu kamu menemukan berbagai preset dengan cepat, mudah, dan tanpa ribet.
+            </p>
 
-      {error && (
-        <div className="rounded-xl border border-red-900/50 bg-red-950/20 p-4 text-center text-sm text-red-400">
-          {error}
-        </div>
-      )}
-
-      {loading && (
-        <div className="space-y-4 animate-pulse">
-          <div className="aspect-[9/16] max-w-[280px] mx-auto rounded-xl bg-[#111]" />
-          <div className="grid grid-cols-2 gap-3">
-            <div className="h-20 rounded-xl bg-[#111]" />
-            <div className="h-20 rounded-xl bg-[#111]" />
-            <div className="h-20 rounded-xl bg-[#111]" />
-            <div className="h-20 rounded-xl bg-[#111]" />
-          </div>
-        </div>
-      )}
-
-      {videoResult && !loading && (
-        <div className="space-y-6 animate-fade-in">
-          
-          <div className="mx-auto max-w-[280px]">
-            <div className="overflow-hidden rounded-xl border border-[rgba(255,255,255,0.09)] bg-black relative">
-                <video 
-                  key={videoResult.video.play}
-                  src={videoResult.video.play as string} 
-                  poster={(videoResult.video.cover || '') as string}
-                  controls 
-                  playsInline
-                  preload="metadata"
-                  className="aspect-[9/16] w-full object-cover"
-                >
-                  Browser Anda tidak mendukung video.
-                </video>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-3">
-            <div className="rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#929292] mb-1">
-                <span>Akun</span>
+            <div className="mt-8">
+              <div className="mb-4 flex justify-center">
+                <div className="inline-flex rounded-full border border-white/10 bg-white/[0.03] p-1 text-xs">
+                  <button
+                    type="button"
+                    onClick={() => { setTab('video'); setError(null) }}
+                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 ${
+                      tab === 'video' ? 'bg-white text-black' : 'text-white/50 hover:text-white'
+                    }`}
+                  >
+                    URL Video
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => { setTab('search'); setError(null) }}
+                    className={`rounded-full px-4 py-1.5 font-medium transition-colors duration-150 ${
+                      tab === 'search' ? 'bg-white text-black' : 'text-white/50 hover:text-white'
+                    }`}
+                  >
+                    Cari Preset
+                  </button>
+                </div>
               </div>
-              <p className="truncate text-sm font-bold text-[#F5F5F5]">@{videoResult.video.author}</p>
-            </div>
-            <div className="rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#929292] mb-1">
-                <MessageCircle className="h-3 w-3" /> <span>Komentar</span>
-              </div>
-              <p className="text-sm font-bold text-[#F5F5F5]">{safeNumber(videoResult.video.stats?.comments)}</p>
-            </div>
-            <div className="rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#929292] mb-1">
-                <Eye className="h-3 w-3" /> <span>Views</span>
-              </div>
-              <p className="text-sm font-bold text-[#F5F5F5]">{safeNumber(videoResult.video.stats?.views)}</p>
-            </div>
-            <div className="rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-              <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#929292] mb-1">
-                <Heart className="h-3 w-3" /> <span>Likes</span>
-              </div>
-              <p className="text-sm font-bold text-[#F5F5F5]">{safeNumber(videoResult.video.stats?.likes)}</p>
-            </div>
-          </div>
 
-          {Number(videoResult.video.stats?.comments || 0) > 0 && (
-            <div className="inline-flex items-center gap-1.5 rounded-full border border-[#00D99A]/30 bg-[#00D99A]/10 px-3 py-1 text-[10px] font-medium text-[#00D99A]">
-              <Check className="h-3 w-3" /> {videoResult.video.stats?.comments} komentar sudah dicek
-            </div>
-          )}
-
-          {videoResult.video.music && (
-            <div className="flex items-center gap-3 rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-lg bg-[#1c1c1c] overflow-hidden">
-                {videoResult.video.music.cover ? (
-                  <img src={videoResult.video.music.cover} alt="Cover" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                ) : (
-                  <Music className="h-5 w-5 text-[#00D99A]" />
+              <form
+                onSubmit={handleSearch}
+                className="mx-auto flex max-w-xl items-center rounded-full border border-white/15 bg-white/[0.04] py-1.5 pl-5 pr-1.5 transition-colors duration-150 focus-within:border-white/40"
+              >
+                <Search className="h-4 w-4 shrink-0 text-white/40" />
+                <input
+                  ref={inputRef}
+                  id="search-input"
+                  value={q}
+                  onChange={(e) => setQ(e.target.value)}
+                  placeholder={tab === 'video' ? 'Tempel link TikTok atau Instagram...' : 'Cari preset yang kamu inginkan...'}
+                  aria-label={tab === 'video' ? 'Link video' : 'Judul lagu atau preset'}
+                  className="w-full bg-transparent px-3 py-2.5 text-sm text-white placeholder-white/35 outline-none"
+                  autoComplete="off"
+                />
+                {q && (
+                  <button
+                    type="button"
+                    onClick={() => { setQ(''); inputRef.current?.focus() }}
+                    aria-label="Hapus teks"
+                    className="shrink-0 rounded-full p-1.5 text-white/40 transition-colors duration-150 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
                 )}
-              </div>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-[#F5F5F5]">{videoResult.video.music.title}</p>
-                <p className="truncate text-xs text-[#929292]">{videoResult.video.music.author}</p>
-              </div>
-              {videoResult.video.music.url && (
-                <a href={videoResult.video.music.url} target="_blank" rel="noreferrer" className="shrink-0 rounded-full bg-white p-2 text-black transition-colors hover:bg-gray-200">
-                  <Download className="h-4 w-4" />
-                </a>
-              )}
+                <button
+                  type="submit"
+                  disabled={loading || !q.trim()}
+                  className="shrink-0 rounded-full bg-white px-5 py-2.5 text-sm font-semibold text-black transition-colors duration-150 hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-40"
+                >
+                  {loading ? 'Mencari...' : 'Cari'}
+                </button>
+              </form>
             </div>
-          )}
+          </div>
 
-          <div className="space-y-3">
-            <h2 className="text-sm font-bold text-[#F5F5F5] flex items-center gap-2">
-              Link preset <span className="rounded-md bg-[#1c1c1c] px-2 py-0.5 text-[10px] text-[#929292]">{videoResult.presets.length}</span>
-            </h2>
-            
-            {videoResult.presets.length === 0 ? (
-              
-              <div className="flex flex-col items-center justify-center rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] px-6 py-12 text-center">
-                <Info className="h-6 w-6 text-[#F5F5F5] mb-4" />
-                <h3 className="text-sm font-bold text-[#F5F5F5] mb-2">Presetnya nggak ketemu</h3>
-                <p className="max-w-xs text-xs text-[#929292] leading-relaxed">
-                  Preset Alight Motion belum ditemukan. Coba gunakan kata kunci lain atau periksa kembali nama preset yang kamu cari. Pastikan preset tersedia sebelum melakukan pencarian ulang.
-                </p>
+          <div className="relative mx-auto mt-10 max-w-2xl text-left">
+            {!loading && !hasResult && (
+              <div className="border-t border-white/10 py-12 text-center">
+                <p className="text-sm text-white/50">Tempel link video atau cari judul lagu untuk memulai.</p>
               </div>
+            )}
 
-            ) : (
-              videoResult.presets.map((preset, idx) => (
-                <div key={idx} className="flex flex-col gap-3 rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-4">
-                  <div className="flex items-center gap-3">
-                    <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg bg-[#1c1c1c]">
-                      {preset.thumb ? (
-                        <img src={preset.thumb} alt="Preset" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
-                      ) : (
-                        <div className="flex h-full items-center justify-center text-[10px] text-[#666]">No Img</div>
-                      )}
-                    </div>
-                    <div className="flex flex-col gap-1">
-                      <h3 className="text-sm font-bold text-[#F5F5F5]">{preset.title}</h3>
-                      <div className="flex items-center gap-2">
-                        <span className="rounded-md bg-[#1c1c1c] px-2 py-0.5 text-[10px] font-semibold text-[#F5F5F5]">
-                          {preset.size}
-                        </span>
-                        <span className="rounded-md border border-[rgba(255,255,255,0.09)] px-2 py-0.5 text-[10px] text-[#929292]">
-                          Dari pemilik video
-                        </span>
+            {error && (
+              <div className="flex items-start gap-2.5 rounded-lg border border-red-500/20 bg-red-500/[0.05] px-4 py-3 text-sm text-red-400">
+                <Info className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>{error}</span>
+              </div>
+            )}
+
+            {loading && (
+              <div className="animate-pulse space-y-3 border-t border-white/10 py-10">
+                <div className="mx-auto h-44 w-full max-w-[220px] rounded-lg bg-white/[0.06]" />
+                <div className="mx-auto h-4 w-1/3 rounded bg-white/[0.06]" />
+                <div className="mx-auto h-4 w-1/2 rounded bg-white/[0.06]" />
+              </div>
+            )}
+
+            {videoResult && !loading && (
+              <div className="border-t border-white/10 py-10">
+                <div className="grid gap-8 sm:grid-cols-[220px_1fr]">
+                  <div className="mx-auto w-full max-w-[220px] overflow-hidden rounded-lg border border-white/10 bg-black sm:mx-0">
+                    <video
+                      key={videoResult.video.play}
+                      src={videoResult.video.play as string}
+                      poster={(videoResult.video.cover || '') as string}
+                      controls
+                      playsInline
+                      preload="metadata"
+                      className="aspect-[9/16] w-full object-cover"
+                    >
+                      Browser Anda tidak mendukung video.
+                    </video>
+                  </div>
+
+                  <div className="space-y-5">
+                    <div>
+                      <p className="text-[15px] font-medium">@{videoResult.video.author}</p>
+                      <div className="mt-2 flex flex-wrap gap-x-5 gap-y-1 text-sm text-white/50">
+                        <span>{safeNumber(videoResult.video.stats?.views)} dilihat</span>
+                        <span>{safeNumber(videoResult.video.stats?.likes)} suka</span>
+                        <span>{safeNumber(videoResult.video.stats?.comments)} komentar</span>
                       </div>
                     </div>
-                  </div>
 
-                  <div className="text-xs text-[#929292]">
-                    @{preset.author} · Dari komentar
-                  </div>
+                    {videoResult.video.music && (
+                      <div className="flex items-center gap-3 border-y border-white/10 py-3">
+                        <div className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-md bg-white/[0.06]">
+                          {videoResult.video.music.cover ? (
+                            <img src={videoResult.video.music.cover} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                          ) : (
+                            <Music className="h-4 w-4 text-white/50" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{videoResult.video.music.title}</p>
+                          <p className="truncate text-xs text-white/50">{videoResult.video.music.author}</p>
+                        </div>
+                        {videoResult.video.music.url && (
+                          <a
+                            href={videoResult.video.music.url}
+                            target="_blank"
+                            rel="noreferrer"
+                            aria-label="Unduh audio"
+                            className="shrink-0 rounded-md p-2 text-white/50 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
+                          >
+                            <Download className="h-4 w-4" />
+                          </a>
+                        )}
+                      </div>
+                    )}
 
-                  <div className="break-all font-mono text-[10px] leading-relaxed text-[#666] line-clamp-2">
-                    {preset.url}
-                  </div>
+                    <div>
+                      <div className="mb-3 flex items-baseline justify-between">
+                        <h2 className="text-sm font-medium">Link preset</h2>
+                        <span className="text-xs text-white/40">{videoResult.presets.length} ditemukan</span>
+                      </div>
 
-                  <div className="mt-1 flex items-center gap-2">
-                    <a 
-                      href={preset.url} 
-                      target="_blank" 
-                      rel="noreferrer"
-                      className="flex items-center justify-center gap-1.5 rounded-lg bg-white px-5 py-2.5 text-xs font-bold text-black transition-colors hover:bg-gray-200"
-                    >
-                      Buka preset <ExternalLink className="h-3.5 w-3.5" />
-                    </a>
-                    <button 
-                      onClick={() => handleCopy(preset.url)}
-                      className="flex items-center justify-center gap-1.5 rounded-lg border border-[rgba(255,255,255,0.09)] bg-transparent px-5 py-2.5 text-xs font-semibold text-[#F5F5F5] transition-colors hover:bg-[#1c1c1c]"
-                    >
-                      <Copy className="h-3.5 w-3.5" /> Salin
-                    </button>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
-
-        </div>
-      )}
-
-      {searchResults && !loading && (
-        <div className="space-y-3 animate-fade-in">
-          <h2 className="text-sm font-bold text-[#F5F5F5]">Hasil Pencarian ({searchResults.length})</h2>
-          {searchResults.length === 0 ? (
-            <div className="rounded-xl border border-[rgba(255,255,255,0.09)] border-dashed bg-[#111] p-8 text-center text-sm text-[#929292]">
-              Tidak ada hasil. Coba kata kunci lain.
-            </div>
-          ) : (
-            searchResults.map((item) => (
-              <div key={item.id} className="flex gap-3 rounded-xl border border-[rgba(255,255,255,0.09)] bg-[#111] p-3">
-                {item.thumb ? (
-                  <img src={item.thumb} alt="" referrerPolicy="no-referrer" className="h-16 w-16 shrink-0 rounded-lg object-cover" />
-                ) : (
-                  <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-lg bg-[#1c1c1c] text-xs text-[#666]">No Img</div>
-                )}
-                <div className="flex min-w-0 flex-1 flex-col justify-between">
-                  <div>
-                    <h3 className="truncate text-sm font-semibold text-[#F5F5F5]">{item.title}</h3>
-                    <p className="truncate text-xs text-[#929292]">@{item.author} · {item.platform}</p>
-                  </div>
-                  <div className="flex gap-2 mt-2">
-                    <a href={item.url} target="_blank" rel="noreferrer" className="rounded-lg bg-[#1c1c1c] px-3 py-1 text-[11px] font-medium text-[#F5F5F5] hover:bg-[#2a2a2a] transition-colors">
-                      Buka Video
-                    </a>
+                      {videoResult.presets.length === 0 ? (
+                        <p className="py-6 text-sm text-white/50">
+                          Preset Alight Motion belum ditemukan untuk video ini. Coba link lain.
+                        </p>
+                      ) : (
+                        <ul className="divide-y divide-white/10">
+                          {videoResult.presets.map((preset, idx) => (
+                            <li key={idx} className="flex items-center gap-3 py-3">
+                              <div className="h-11 w-11 shrink-0 overflow-hidden rounded-md bg-white/[0.06]">
+                                {preset.thumb && (
+                                  <img src={preset.thumb} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                                )}
+                              </div>
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate text-sm font-medium">{preset.title}</p>
+                                <p className="truncate text-xs text-white/50">{preset.size} · @{preset.author}</p>
+                              </div>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  onClick={() => handleCopy(preset.url)}
+                                  aria-label="Salin link preset"
+                                  className="rounded-md p-2 text-white/50 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
+                                >
+                                  <Copy className="h-4 w-4" />
+                                </button>
+                                <a
+                                  href={preset.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  aria-label="Buka preset"
+                                  className="rounded-md p-2 text-white/50 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
+                                >
+                                  <ExternalLink className="h-4 w-4" />
+                                </a>
+                              </div>
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </div>
                   </div>
                 </div>
               </div>
-            ))
-          )}
+            )}
+
+            {searchResults && !loading && (
+              <div className="border-t border-white/10 py-10">
+                <div className="mb-4 flex items-baseline justify-between">
+                  <h2 className="text-sm font-medium">Hasil pencarian</h2>
+                  <span className="text-xs text-white/40">{searchResults.length} video</span>
+                </div>
+
+                {searchResults.length === 0 ? (
+                  <p className="py-6 text-sm text-white/50">Tidak ada hasil. Coba kata kunci lain.</p>
+                ) : (
+                  <ul className="divide-y divide-white/10">
+                    {searchResults.map((item) => (
+                      <li key={item.id} className="flex items-center gap-3 py-3">
+                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-md bg-white/[0.06]">
+                          {item.thumb && (
+                            <img src={item.thumb} alt="" referrerPolicy="no-referrer" className="h-full w-full object-cover" />
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate text-sm font-medium">{item.title}</p>
+                          <p className="truncate text-xs text-white/50">@{item.author} · {item.platform}</p>
+                        </div>
+                        <a
+                          href={item.url}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="flex shrink-0 items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium text-white/60 transition-colors duration-150 hover:bg-white/[0.06] hover:text-white"
+                        >
+                          Buka <ExternalLink className="h-3.5 w-3.5" />
+                        </a>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+          </div>
+        </section>
+
+        <section id="fitur" className="border-t border-white/10 px-5 py-16 sm:py-20">
+          <div className="mx-auto max-w-5xl">
+            <div className="grid gap-4 sm:grid-cols-3">
+              {FEATURES.map((f) => (
+                <div key={f.title} className="rounded-xl border border-white/10 bg-white/[0.02] p-6">
+                  <div className="flex items-start justify-between">
+                    <div className="flex h-10 w-10 items-center justify-center rounded-lg bg-white/[0.06]">
+                      <f.icon className="h-5 w-5 text-white" />
+                    </div>
+                    <ArrowRight className="h-4 w-4 text-white/25" aria-hidden="true" />
+                  </div>
+                  <h3 className="mt-5 text-base font-semibold">{f.title}</h3>
+                  <p className="mt-1.5 text-sm leading-relaxed text-white/50">{f.desc}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section className="border-t border-white/10 px-5 py-12">
+          <div className="mx-auto grid max-w-3xl grid-cols-3 divide-x divide-white/10 text-center">
+            {STATS.map((s) => (
+              <div key={s.label} className="px-2">
+                <p className="text-xl font-bold sm:text-2xl">{s.value}</p>
+                <p className="mt-1 text-xs text-white/50 sm:text-sm">{s.label}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        <section id="tentang" className="border-t border-white/10 px-5 py-16 sm:py-20">
+          <div className="mx-auto max-w-2xl text-center">
+            <h2 className="text-2xl font-bold tracking-tight">Tentang ZFinder</h2>
+            <p className="mt-4 text-[15px] leading-relaxed text-white/55">
+              ZFinder dibuat untuk membantu kreator menemukan preset Alight Motion dengan cepat, tanpa harus
+              bolak-balik scroll komentar atau tanya satu per satu ke pembuat video. Cukup tempel link videonya,
+              atau cari lewat judul lagunya.
+            </p>
+          </div>
+        </section>
+
+        <section id="faq" className="border-t border-white/10 px-5 py-16 sm:py-20">
+          <div className="mx-auto max-w-2xl">
+            <h2 className="text-center text-2xl font-bold tracking-tight">Pertanyaan Umum</h2>
+            <div className="mt-8 divide-y divide-white/10">
+              {FAQS.map((item) => (
+                <details key={item.q} className="group py-4">
+                  <summary className="flex cursor-pointer list-none items-center justify-between text-[15px] font-medium">
+                    {item.q}
+                    <span className="ml-4 shrink-0 text-white/40 transition-transform duration-150 group-open:rotate-45">
+                      +
+                    </span>
+                  </summary>
+                  <p className="mt-2.5 text-sm leading-relaxed text-white/50">{item.a}</p>
+                </details>
+              ))}
+            </div>
+          </div>
+        </section>
+
+        <section id="kontak" className="border-t border-white/10 px-5 py-16 sm:py-20">
+          <div className="mx-auto max-w-2xl text-center">
+            <h2 className="text-2xl font-bold tracking-tight">Kontak</h2>
+            <p className="mt-4 text-[15px] leading-relaxed text-white/55">
+              Nemu bug atau punya saran buat ZFinder? Laporkan lewat GitHub repo-nya.
+            </p>
+            <a
+              href="https://github.com/xolofox-web/zfinder"
+              target="_blank"
+              rel="noreferrer"
+              className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
+            >
+              Buka GitHub <ExternalLink className="h-3.5 w-3.5" />
+            </a>
+          </div>
+        </section>
+      </main>
+
+      <footer className="border-t border-white/10 px-5 py-8">
+        <div className="mx-auto max-w-6xl text-center text-xs text-white/40">
+          ZFinder — preset finder untuk kreator Alight Motion.
+        </div>
+      </footer>
+
+      {toast && (
+        <div className="fixed bottom-5 left-1/2 z-50 flex -translate-x-1/2 items-center gap-3 rounded-lg border border-white/10 bg-[#161616] px-4 py-2.5 text-sm shadow-[0_4px_16px_rgba(0,0,0,0.4)]">
+          <span>{toast}</span>
+          <button onClick={() => setToast(null)} aria-label="Tutup notifikasi" className="text-white/40 transition-colors duration-150 hover:text-white">
+            <X className="h-3.5 w-3.5" />
+          </button>
         </div>
       )}
     </div>
