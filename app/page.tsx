@@ -774,7 +774,7 @@ export default function HomePage() {
               rel="noreferrer"
               className="mt-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/5 px-5 py-2.5 text-sm font-medium transition-colors duration-150 hover:bg-white/10"
             >
-              Buka GitHub <ExternalLink className="h-3.5 w-3.5" />
+              whatsapp <ExternalLink className="h-3.5 w-3.5" />
             </a>
           </div>
         </section>
