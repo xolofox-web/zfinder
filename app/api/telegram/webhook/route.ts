@@ -312,6 +312,74 @@ async function handleMessage(
   if (isPrivate) await sendMessage(chatId, `❓ Command tidak dikenal.\n\n${BOT_HELP}`, { reply_markup: MENU_INLINE })
 }
 
+// ---------- tampilkan video ----------
+
+// Panggil Telegram Bot API langsung (untuk sendVideo / sendPhoto).
+// Token memakai env TELEGRAM_BOT_TOKEN — samakan dengan yang dipakai lib/telegram.
+async function tgCall(method: string, payload: Record<string, unknown>): Promise<boolean> {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return false
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    })
+    const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
+    return !!json?.ok
+  } catch {
+    return false
+  }
+}
+
+// Ambil string URL pertama yang valid dari beberapa kemungkinan nama field.
+function pickUrl(obj: Record<string, unknown>, keys: string[]): string | undefined {
+  for (const k of keys) {
+    const v = obj[k]
+    if (typeof v === 'string' && /^https?:\/\//i.test(v)) return v
+  }
+  return undefined
+}
+
+// Kirim info video. Urutan usaha: video langsung -> foto cover -> teks biasa.
+// Selalu ada tombol "Buka video" ke link aslinya sebagai cadangan.
+async function sendVideoInfo(
+  chatId: number,
+  caption: string,
+  videoUrl: string,
+  video: Record<string, unknown>
+) {
+  const reply_markup = { inline_keyboard: [[{ text: '▶️ Buka video', url: videoUrl }]] }
+
+  const mediaUrl = pickUrl(video, ['videoUrl', 'playUrl', 'play', 'downloadUrl', 'video_url', 'mp4', 'nowm'])
+  const coverUrl = pickUrl(video, ['cover', 'coverUrl', 'thumbnail', 'thumb', 'image', 'originCover'])
+
+  if (mediaUrl) {
+    const ok = await tgCall('sendVideo', {
+      chat_id: chatId,
+      video: mediaUrl,
+      caption,
+      parse_mode: 'HTML',
+      supports_streaming: true,
+      reply_markup,
+    })
+    if (ok) return
+  }
+
+  if (coverUrl) {
+    const ok = await tgCall('sendPhoto', {
+      chat_id: chatId,
+      photo: coverUrl,
+      caption,
+      parse_mode: 'HTML',
+      reply_markup,
+    })
+    if (ok) return
+  }
+
+  await sendMessage(chatId, caption, { reply_markup })
+}
+
 // ---------- /find ----------
 
 async function doFind(base: string, chatId: number, videoUrl: string) {
@@ -323,7 +391,7 @@ async function doFind(base: string, chatId: number, videoUrl: string) {
     `👁 ${fmtNum(video.views)} · ❤️ ${fmtNum(video.likes)} · 💬 ${fmtNum(video.comments)}`,
   ]
   if (video.musicTitle) lines.push(`🎵 ${escapeHtml(video.musicTitle)}`)
-  await sendMessage(chatId, lines.join('\n'))
+  await sendVideoInfo(chatId, lines.join('\n'), videoUrl, video as unknown as Record<string, unknown>)
 
   if (presets.length === 0) {
     await sendMessage(
