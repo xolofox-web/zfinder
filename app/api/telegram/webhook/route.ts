@@ -15,35 +15,97 @@ export const maxDuration = 60
 const START_TEXT = `<b>🤖 ZFinder Bot</b>
 Cari link preset Alight Motion dari video TikTok / Instagram.
 
-Kirim link video langsung, atau tekan ikon di bawah.`
+✅ <b>Sesi dimulai.</b> Sesi berhenti otomatis kalau 30 menit tidak dipakai.
+
+Kirim link video langsung, atau tekan tombol di bawah.`
 
 const BOT_HELP = `<b>🤖 ZFinder Bot</b>
 Cari link preset Alight Motion dari video TikTok / Instagram.
 
-🔗  Tempel link video untuk ambil preset
-🔎  Cari video lewat judul lagu
-❓  Tampilkan bantuan ini
+<b>Link</b> : tempel link video untuk ambil preset
+<b>Cari</b> : cari video lewat judul lagu
+<b>Bantuan</b> : tampilkan bantuan ini
+<b>Stop</b> : hentikan sesi
 
+<i>Sesi berhenti otomatis setelah 30 menit tidak dipakai. Tekan Start untuk memulai lagi.</i>
 <i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>`
 
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 
-// Menu berbentuk ikon, menempel di pesan bot (tidak mengirim pesan apa pun saat ditekan).
+const INACTIVE_TEXT =
+  '⏸ <b>Sesi tidak aktif.</b>\nBot berhenti karena tidak dipakai selama 30 menit (atau kamu belum memulai).\n\nTekan <b>Start</b> untuk memulai lagi.'
+
+// Tombol Start (dipakai saat sesi belum / tidak aktif)
+const START_INLINE = {
+  inline_keyboard: [[{ text: '▶️ Start', callback_data: 'session:start' }]],
+}
+
+// Menu tombol teks + tombol Stop, menempel di pesan bot.
 const MENU_INLINE = {
   inline_keyboard: [
     [
-      { text: '🔗', callback_data: 'menu:link' },
-      { text: '🔎', callback_data: 'menu:search' },
-      { text: '❓', callback_data: 'menu:help' },
+      { text: '🔗 Link', callback_data: 'menu:link' },
+      { text: '🔎 Search', callback_data: 'menu:search' },
+      { text: '❓ Help', callback_data: 'menu:help' },
     ],
+    [{ text: '⏹ Stop', callback_data: 'session:stop' }],
   ],
 }
 
-// Tombol ikon versi lama (keyboard di bawah kolom ketik). Masih dikenali supaya
-// pengguna yang masih punya keyboard lama bisa diarahkan dan keyboardnya dihapus.
+// Tombol ikon versi lama (keyboard di bawah kolom ketik).
 const LEGACY_ICONS = ['🔗', '🔎', '❓']
 
 const MAX_PRESETS = 6
+
+// ---------- sesi ----------
+//
+// Sesi per chat. Aktif sejak user menekan Start (atau /start), dan otomatis
+// dianggap berhenti kalau tidak ada aktivitas selama SESSION_TTL.
+// Pengecekan dilakukan saat ada pesan masuk (tanpa timer), jadi aman di serverless.
+//
+// CATATAN: Map di memori hanya hidup selama instance serverless-nya hidup.
+// Untuk produksi (Vercel dll.), ganti isi 4 fungsi di bawah dengan Redis/KV
+// (mis. Upstash: SET session:<chatId> 1 EX 1800 — TTL otomatis 30 menit).
+
+const SESSION_TTL = 30 * 60_000
+
+const g = globalThis as unknown as {
+  __zfSessions?: Map<number, number> // chatId -> waktu aktivitas terakhir
+  __zfNotified?: Set<number> // chat yang sudah diberi tahu "sesi tidak aktif"
+}
+const sessions = (g.__zfSessions ??= new Map())
+const notified = (g.__zfNotified ??= new Set())
+
+async function startSession(chatId: number) {
+  sessions.set(chatId, Date.now())
+  notified.delete(chatId)
+}
+
+async function stopSession(chatId: number) {
+  sessions.delete(chatId)
+  notified.add(chatId) // sudah ditampilkan pesan berhenti, jangan spam lagi
+}
+
+// Mengembalikan true kalau sesi aktif, sekaligus memperpanjang masa aktifnya.
+async function touchSession(chatId: number): Promise<boolean> {
+  const now = Date.now()
+  const last = sessions.get(chatId)
+  if (last !== undefined && now - last < SESSION_TTL) {
+    sessions.set(chatId, now)
+    return true
+  }
+  sessions.delete(chatId)
+  // bersihkan sesi kedaluwarsa lain
+  for (const [k, t] of sessions) if (now - t >= SESSION_TTL) sessions.delete(k)
+  return false
+}
+
+// Bot "mati": hanya memberi tahu satu kali, setelah itu diam sampai Start ditekan.
+async function notifyInactive(chatId: number) {
+  if (notified.has(chatId)) return
+  notified.add(chatId)
+  await sendMessage(chatId, INACTIVE_TEXT, { reply_markup: START_INLINE })
+}
 
 // ---------- helpers ----------
 
@@ -91,14 +153,14 @@ export async function POST(req: Request) {
 
   const base = apiBase(req)
 
-  // Tombol ikon ditekan
+  // Tombol ditekan
   const cb = update.callback_query
   if (cb) {
     const cbChatId = cb.message?.chat.id
     await answerCallbackQuery(cb.id)
     if (cbChatId !== undefined) {
       try {
-        await handleMenuAction(cbChatId, cb.data)
+        await handleCallback(cbChatId, cb.data)
       } catch {
         /* abaikan */
       }
@@ -125,6 +187,29 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({ ok: true })
+}
+
+async function handleCallback(chatId: number, data?: string) {
+  if (data === 'session:start') {
+    await startSession(chatId)
+    await sendMessage(chatId, START_TEXT, { reply_markup: MENU_INLINE })
+    return
+  }
+
+  if (data === 'session:stop') {
+    await stopSession(chatId)
+    await sendMessage(chatId, '⏹ <b>Sesi dihentikan.</b>\nTekan <b>Start</b> kalau mau memakai bot lagi.', {
+      reply_markup: START_INLINE,
+    })
+    return
+  }
+
+  // Tombol menu lain: hanya jalan kalau sesi masih aktif
+  if (!(await touchSession(chatId))) {
+    await notifyInactive(chatId)
+    return
+  }
+  await handleMenuAction(chatId, data)
 }
 
 async function handleMenuAction(chatId: number, data?: string) {
@@ -159,14 +244,32 @@ async function handleMessage(
     return
   }
 
-  // Jawaban untuk pertanyaan "Ketik judul lagu..." → langsung dicari
-  if (replyText?.startsWith(SEARCH_PROMPT) && !cmd && !url) {
-    await doSearch(base, chatId, text)
+  // /start (dan /menu) selalu diizinkan: memulai / memperbarui sesi
+  if (cmd === '/start' || cmd === '/menu') {
+    await startSession(chatId)
+    await sendMessage(chatId, START_TEXT, { reply_markup: MENU_INLINE })
     return
   }
 
-  if (cmd === '/start' || cmd === '/menu') {
-    await sendMessage(chatId, START_TEXT, { reply_markup: MENU_INLINE })
+  // Gerbang sesi: selain Start, semua diabaikan kalau sesi tidak aktif.
+  if (!(await touchSession(chatId))) {
+    // di grup, pesan biasa tidak perlu dijawab
+    if (!isPrivate && !cmd) return
+    await notifyInactive(chatId)
+    return
+  }
+
+  if (cmd === '/stop') {
+    await stopSession(chatId)
+    await sendMessage(chatId, '⏹ <b>Sesi dihentikan.</b>\nTekan <b>Start</b> kalau mau memakai bot lagi.', {
+      reply_markup: START_INLINE,
+    })
+    return
+  }
+
+  // Jawaban untuk pertanyaan "Ketik judul lagu..." → langsung dicari
+  if (replyText?.startsWith(SEARCH_PROMPT) && !cmd && !url) {
+    await doSearch(base, chatId, text)
     return
   }
 
@@ -199,7 +302,7 @@ async function handleMessage(
     if (url) {
       await doFind(base, chatId, url)
     } else {
-      await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau tekan ikon di bawah.', {
+      await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau tekan tombol di bawah.', {
         reply_markup: MENU_INLINE,
       })
     }
@@ -255,7 +358,7 @@ async function sendPreset(
     `<code>${escapeHtml(p.url)}</code>`,
   ].join('\n')
 
-  const buttons: Record<string, unknown>[] = [{ text: 'Buka preset ↗', url: p.url }]
+  const buttons: Record<string, unknown>[] = [{ text: 'Buka preset', url: p.url }]
   if (p.url.length <= 256) buttons.push({ text: 'Salin', copy_text: { text: p.url } })
 
   await sendMessage(chatId, body, { reply_markup: { inline_keyboard: [buttons] } })
