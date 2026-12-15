@@ -7,6 +7,12 @@ export type TgUpdate = {
     from?: { id: number; first_name?: string; username?: string }
     chat: { id: number; type: string }
     text?: string
+    reply_to_message?: { text?: string }
+  }
+  callback_query?: {
+    id: string
+    data?: string
+    message?: { message_id: number; chat: { id: number; type: string } }
   }
 }
 
@@ -47,11 +53,18 @@ export async function sendChatAction(chatId: number | string, action = 'typing')
   return tgCall('sendChatAction', { chat_id: chatId, action }).catch(() => undefined)
 }
 
+// Wajib dipanggil setelah tombol inline ditekan, supaya ikon loading di tombol berhenti.
+export async function answerCallbackQuery(callbackQueryId: string, text?: string) {
+  return tgCall('answerCallbackQuery', { callback_query_id: callbackQueryId, text }).catch(
+    () => undefined
+  )
+}
+
 export async function setWebhook(url: string, secretToken: string) {
   return tgCall('setWebhook', {
     url,
     secret_token: secretToken,
-    allowed_updates: ['message'],
+    allowed_updates: ['message', 'callback_query'],
     drop_pending_updates: true,
   })
 }
