@@ -332,6 +332,53 @@ async function tgCall(method: string, payload: Record<string, unknown>): Promise
   }
 }
 
+// Cadangan kalau Telegram gagal mengambil URL video sendiri (mis. butuh Referer):
+// unduh videonya di server, lalu unggah ke Telegram sebagai file (maks ~50 MB).
+async function tgUploadVideo(
+  chatId: number,
+  mediaUrl: string,
+  caption: string,
+  reply_markup: Record<string, unknown>
+): Promise<boolean> {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return false
+  const LIMIT = 49_000_000
+  try {
+    const dl = await fetch(mediaUrl, {
+      headers: {
+        'User-Agent':
+          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Referer: 'https://am.izzxd.my.id/',
+      },
+      signal: AbortSignal.timeout(20_000),
+    })
+    if (!dl.ok) return false
+    if ((dl.headers.get('content-type') || '').includes('text/html')) return false
+    if (Number(dl.headers.get('content-length') || 0) > LIMIT) return false
+
+    const buf = await dl.arrayBuffer()
+    if (buf.byteLength < 1000 || buf.byteLength > LIMIT) return false
+
+    const form = new FormData()
+    form.append('chat_id', String(chatId))
+    form.append('caption', caption)
+    form.append('parse_mode', 'HTML')
+    form.append('supports_streaming', 'true')
+    form.append('reply_markup', JSON.stringify(reply_markup))
+    form.append('video', new Blob([buf], { type: 'video/mp4' }), 'video.mp4')
+
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendVideo`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(20_000),
+    })
+    const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
+    return !!json?.ok
+  } catch {
+    return false
+  }
+}
+
 // Ambil string URL pertama yang valid dari beberapa kemungkinan nama field.
 function pickUrl(obj: Record<string, unknown>, keys: string[]): string | undefined {
   for (const k of keys) {
@@ -364,6 +411,7 @@ async function sendVideoInfo(
       reply_markup,
     })
     if (ok) return
+    if (await tgUploadVideo(chatId, mediaUrl, caption, reply_markup)) return
   }
 
   if (coverUrl) {
