@@ -231,6 +231,13 @@ async function handleCallback(chatId: number, data?: string, messageId?: number)
     return
   }
 
+  // Tombol panel admin: khusus admin, tidak terikat sesi
+  if (data?.startsWith('adm:')) {
+    if (!ADMIN_IDS.has(chatId)) return
+    await handleAdminAction(chatId, messageId, data.slice(4))
+    return
+  }
+
   // Tombol lain: hanya jalan kalau sesi masih aktif
   if (!(await touchSession(chatId))) {
     await notifyInactive(chatId)
@@ -285,6 +292,12 @@ async function handleMessage(
   // /myid: untuk mengetahui ID Telegram (dipakai mengisi TELEGRAM_ADMIN_IDS)
   if (isPrivate && cmd === '/myid') {
     await sendMessage(chatId, `🆔 ID Telegram kamu: <code>${chatId}</code>`)
+    return
+  }
+
+  // Admin membalas pertanyaan "Ketik isi pengumuman..." -> tampilkan preview
+  if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyText?.startsWith(BROADCAST_PROMPT)) {
+    await previewBroadcast(chatId, text)
     return
   }
 
@@ -644,87 +657,132 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
 
 // ---------- menu admin ----------
 
-const ADMIN_HELP = `<b>🛠 Menu Admin</b>
+const BROADCAST_PROMPT = '📢 Ketik isi pengumuman yang mau dikirim ke semua pengguna:'
 
-/stats : statistik pengguna dan penggunaan bot
-/reports : daftar preset yang dilaporkan mati
-/broadcast <i>teks</i> : kirim pengumuman ke semua pengguna
-/myid : tampilkan ID Telegram kamu`
+const ADMIN_TEXT = '<b>🛠 Panel Admin</b>\nPilih menu di bawah.'
 
+// Satu tabel tombol untuk semua fitur admin
+const ADMIN_PANEL = {
+  inline_keyboard: [
+    [
+      { text: '📊 Stats', callback_data: 'adm:stats' },
+      { text: '🚩 Reports', callback_data: 'adm:reports' },
+    ],
+    [{ text: '📢 Broadcast', callback_data: 'adm:broadcast' }],
+  ],
+}
+
+const nowWIB = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(11, 19) + ' WIB'
+
+async function buildStats(): Promise<string> {
+  const st = await store.getStats()
+  const now = Date.now()
+  const live = [...sessions.values()].filter((t) => now - t < SESSION_TTL).length
+  const block = (o: Record<string, number>) =>
+    [
+      `🔗 Cari preset: <b>${o.find}</b> (ketemu ${o.find_ok} · kosong ${o.find_empty})`,
+      `🔎 Pencarian: <b>${o.search}</b>`,
+      `▶️ Start: <b>${o.start}</b>`,
+      `🚩 Laporan: <b>${o.report}</b>`,
+      `❌ Error: <b>${o.error}</b>`,
+    ].join('\n')
+
+  return (
+    `<b>📊 Statistik ZFinder Bot</b>\n\n` +
+    `👥 Pengguna: <b>${st.users}</b> · aktif 24 jam: <b>${st.active24h}</b> · sesi aktif sekarang: <b>${live}</b>\n\n` +
+    `<b>Hari ini (${st.day})</b>\n${block(st.today)}\n\n` +
+    `<b>Total</b>\n${block(st.total)}\n\n` +
+    `🕒 ${nowWIB()}` +
+    (store.PERSISTENT
+      ? ''
+      : '\n<i>⚠️ Data disimpan di memori server, jadi bisa reset saat server restart. Pakai Redis untuk data permanen.</i>')
+  )
+}
+
+async function buildReports(): Promise<string> {
+  const { total, items } = await store.listReports(10)
+  if (items.length === 0) return `✅ Belum ada laporan preset.\n\n🕒 ${nowWIB()}`
+  const lines = items.map(
+    (r, i) =>
+      `${i + 1}. <code>${escapeHtml(r.url)}</code>\n   🚩 ${r.count} laporan · <a href="${escapeAttr(r.videoUrl)}">video</a>`
+  )
+  return `<b>🚩 Preset yang dilaporkan</b> (${total})\n\n${lines.join('\n\n')}\n\n🕒 ${nowWIB()}`
+}
+
+// Ubah isi panel di pesan yang sama; kalau gagal, kirim sebagai pesan baru.
+async function showAdmin(chatId: number, messageId: number | undefined, text: string) {
+  const edited =
+    messageId !== undefined &&
+    (await tgCall('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: ADMIN_PANEL,
+    }))
+  if (!edited) await sendMessage(chatId, text, { reply_markup: ADMIN_PANEL })
+}
+
+async function handleAdminAction(chatId: number, messageId: number | undefined, action: string) {
+  if (action === 'menu') return showAdmin(chatId, messageId, ADMIN_TEXT)
+  if (action === 'stats') return showAdmin(chatId, messageId, await buildStats())
+  if (action === 'reports') return showAdmin(chatId, messageId, await buildReports())
+  if (action === 'broadcast') {
+    await sendMessage(chatId, BROADCAST_PROMPT, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'Isi pengumuman…' },
+    })
+  }
+}
+
+// Perintah teks tetap bisa dipakai sebagai jalan pintas.
 async function handleAdmin(chatId: number, cmd: string, text: string) {
   if (cmd === '/admin') {
-    await sendMessage(chatId, ADMIN_HELP)
+    await sendMessage(chatId, ADMIN_TEXT, { reply_markup: ADMIN_PANEL })
     return
   }
-
   if (cmd === '/stats') {
-    const st = await store.getStats()
-    const now = Date.now()
-    const live = [...sessions.values()].filter((t) => now - t < SESSION_TTL).length
-    const block = (o: Record<string, number>) =>
-      [
-        `🔗 Cari preset: <b>${o.find}</b> (ketemu ${o.find_ok} · kosong ${o.find_empty})`,
-        `🔎 Pencarian: <b>${o.search}</b>`,
-        `▶️ Start: <b>${o.start}</b>`,
-        `🚩 Laporan: <b>${o.report}</b>`,
-        `❌ Error: <b>${o.error}</b>`,
-      ].join('\n')
-
-    await sendMessage(
-      chatId,
-      `<b>📊 Statistik ZFinder Bot</b>\n\n` +
-        `👥 Pengguna: <b>${st.users}</b> · aktif 24 jam: <b>${st.active24h}</b> · sesi aktif sekarang: <b>${live}</b>\n\n` +
-        `<b>Hari ini (${st.day})</b>\n${block(st.today)}\n\n` +
-        `<b>Total</b>\n${block(st.total)}` +
-        (store.PERSISTENT
-          ? ''
-          : '\n\n<i>⚠️ Data disimpan di memori server, jadi bisa reset saat server restart. Pakai Redis untuk data permanen.</i>')
-    )
+    await sendMessage(chatId, await buildStats(), { reply_markup: ADMIN_PANEL })
     return
   }
-
   if (cmd === '/reports') {
-    const { total, items } = await store.listReports(10)
-    if (items.length === 0) {
-      await sendMessage(chatId, '✅ Belum ada laporan preset.')
-      return
-    }
-    const lines = items.map(
-      (r, i) =>
-        `${i + 1}. <code>${escapeHtml(r.url)}</code>\n   🚩 ${r.count} laporan · <a href="${escapeAttr(r.videoUrl)}">video</a>`
-    )
-    await sendMessage(chatId, `<b>🚩 Preset yang dilaporkan</b> (${total})\n\n${lines.join('\n\n')}`)
+    await sendMessage(chatId, await buildReports(), { reply_markup: ADMIN_PANEL })
     return
   }
-
   if (cmd === '/broadcast') {
     // Ambil dari teks asli supaya baris baru tetap terjaga
     const body = text.replace(/^\S+\s*/, '').trim()
     if (!body) {
-      await sendMessage(chatId, '⚠️ Format: <code>/broadcast isi pengumuman</code>')
+      await handleAdminAction(chatId, undefined, 'broadcast')
       return
     }
-    if (body.length > 3500) {
-      await sendMessage(chatId, '⚠️ Pengumuman terlalu panjang (maksimal 3500 karakter).')
-      return
-    }
-    const users = await store.listUsers()
-    await store.setPending(chatId, body)
-    await sendMessage(
-      chatId,
-      `📢 <b>Preview pengumuman</b>\n\n${escapeHtml(body)}\n\nKirim ke <b>${users.length}</b> pengguna?`,
-      {
-        reply_markup: {
-          inline_keyboard: [
-            [
-              { text: `✅ Kirim ke ${users.length} pengguna`, callback_data: 'bc:yes' },
-              { text: '❌ Batal', callback_data: 'bc:no' },
-            ],
-          ],
-        },
-      }
-    )
+    await previewBroadcast(chatId, body)
   }
+}
+
+async function previewBroadcast(chatId: number, body: string) {
+  if (body.length > 3500) {
+    await sendMessage(chatId, '⚠️ Pengumuman terlalu panjang (maksimal 3500 karakter).', {
+      reply_markup: ADMIN_PANEL,
+    })
+    return
+  }
+  const users = await store.listUsers()
+  await store.setPending(chatId, body)
+  await sendMessage(
+    chatId,
+    `📢 <b>Preview pengumuman</b>\n\n${escapeHtml(body)}\n\nKirim ke <b>${users.length}</b> pengguna?`,
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: `✅ Kirim ke ${users.length} pengguna`, callback_data: 'bc:yes' },
+            { text: '❌ Batal', callback_data: 'bc:no' },
+          ],
+        ],
+      },
+    }
+  )
 }
 
 async function handleBroadcastDecision(chatId: number, yes: boolean) {
@@ -734,7 +792,7 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
     return
   }
   if (!yes) {
-    await sendMessage(chatId, '❌ Pengumuman dibatalkan.')
+    await sendMessage(chatId, '❌ Pengumuman dibatalkan.', { reply_markup: ADMIN_PANEL })
     return
   }
 
@@ -775,6 +833,7 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
     `✅ <b>Broadcast selesai</b>\nTerkirim: <b>${ok}</b> · Gagal: <b>${fail}</b>` +
       (left > 0
         ? `\n⚠️ Belum terkirim (waktu habis): <b>${left}</b>. Kirim ulang perintah /broadcast yang sama, hanya yang belum menerima yang akan dikirimi.`
-        : '')
+        : ''),
+    { reply_markup: ADMIN_PANEL }
   )
 }
