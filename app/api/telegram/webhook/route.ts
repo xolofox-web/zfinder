@@ -1,10 +1,21 @@
 // app/api/telegram/webhook/route.ts
 import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset } from '@/lib/zfinder-api'
-import { sendMessage, sendChatAction, escapeHtml, type TgUpdate } from '@/lib/telegram'
+import {
+  sendMessage,
+  sendChatAction,
+  answerCallbackQuery,
+  escapeHtml,
+  type TgUpdate,
+} from '@/lib/telegram'
 
 export const runtime = 'nodejs'
 export const maxDuration = 60
+
+const START_TEXT = `<b>🤖 ZFinder Bot</b>
+Cari link preset Alight Motion dari video TikTok / Instagram.
+
+Kirim link video langsung, atau tekan ikon di bawah.`
 
 const BOT_HELP = `<b>🤖 ZFinder Bot</b>
 Cari link preset Alight Motion dari video TikTok / Instagram.
@@ -15,18 +26,22 @@ Cari link preset Alight Motion dari video TikTok / Instagram.
 
 <i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>`
 
-// Menu berbentuk ikon (keyboard di bawah kolom ketik). Tombol ini mengirim ikonnya sebagai pesan.
-const ICON_LINK = '🔗'
-const ICON_SEARCH = '🔎'
-const ICON_HELP = '❓'
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 
-const MENU_KEYBOARD = {
-  keyboard: [[{ text: ICON_LINK }, { text: ICON_SEARCH }, { text: ICON_HELP }]],
-  resize_keyboard: true,
-  is_persistent: true,
-  input_field_placeholder: 'Tempel link TikTok / Instagram…',
+// Menu berbentuk ikon, menempel di pesan bot (tidak mengirim pesan apa pun saat ditekan).
+const MENU_INLINE = {
+  inline_keyboard: [
+    [
+      { text: '🔗', callback_data: 'menu:link' },
+      { text: '🔎', callback_data: 'menu:search' },
+      { text: '❓', callback_data: 'menu:help' },
+    ],
+  ],
 }
+
+// Tombol ikon versi lama (keyboard di bawah kolom ketik). Masih dikenali supaya
+// pengguna yang masih punya keyboard lama bisa diarahkan dan keyboardnya dihapus.
+const LEGACY_ICONS = ['🔗', '🔎', '❓']
 
 const MAX_PRESETS = 6
 
@@ -72,20 +87,36 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true })
   }
 
+  if (isDuplicate(update.update_id)) return NextResponse.json({ ok: true })
+
+  const base = apiBase(req)
+
+  // Tombol ikon ditekan
+  const cb = update.callback_query
+  if (cb) {
+    const cbChatId = cb.message?.chat.id
+    await answerCallbackQuery(cb.id)
+    if (cbChatId !== undefined) {
+      try {
+        await handleMenuAction(cbChatId, cb.data)
+      } catch {
+        /* abaikan */
+      }
+    }
+    return NextResponse.json({ ok: true })
+  }
+
   const msg = update.message
   const text = msg?.text?.trim()
-  if (!msg || !text || isDuplicate(update.update_id)) return NextResponse.json({ ok: true })
+  if (!msg || !text) return NextResponse.json({ ok: true })
 
   const chatId = msg.chat.id
   const isPrivate = msg.chat.type === 'private'
-  const base = apiBase(req)
 
   // Diproses sebelum respons dikirim: di serverless, proses yang dibiarkan jalan
   // setelah respons bisa dimatikan di tengah jalan.
-  const replyText = (msg as { reply_to_message?: { text?: string } }).reply_to_message?.text
-
   try {
-    await handleMessage(base, chatId, text, isPrivate, replyText)
+    await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text)
   } catch (e) {
     await sendMessage(
       chatId,
@@ -94,6 +125,18 @@ export async function POST(req: Request) {
   }
 
   return NextResponse.json({ ok: true })
+}
+
+async function handleMenuAction(chatId: number, data?: string) {
+  if (data === 'menu:link') {
+    await sendMessage(chatId, '🔗 Tempel link video TikTok / Instagram di sini.')
+  } else if (data === 'menu:search') {
+    await sendMessage(chatId, SEARCH_PROMPT, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'Judul lagu…' },
+    })
+  } else if (data === 'menu:help') {
+    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
+  }
 }
 
 async function handleMessage(
@@ -108,21 +151,11 @@ async function handleMessage(
   const arg = rest.join(' ').trim()
   const url = text.match(/https?:\/\/\S+/i)?.[0]
 
-  // Tombol ikon
-  if (text === ICON_LINK) {
-    await sendMessage(chatId, '🔗 Tempel link video TikTok / Instagram di sini.', {
-      reply_markup: MENU_KEYBOARD,
+  // Keyboard ikon versi lama: hapus keyboardnya dan arahkan ke menu baru.
+  if (LEGACY_ICONS.includes(text)) {
+    await sendMessage(chatId, 'Menu sudah diperbarui. Ketik /start untuk membukanya.', {
+      reply_markup: { remove_keyboard: true },
     })
-    return
-  }
-  if (text === ICON_SEARCH) {
-    await sendMessage(chatId, SEARCH_PROMPT, {
-      reply_markup: { force_reply: true, input_field_placeholder: 'Judul lagu…' },
-    })
-    return
-  }
-  if (text === ICON_HELP) {
-    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_KEYBOARD })
     return
   }
 
@@ -132,8 +165,13 @@ async function handleMessage(
     return
   }
 
-  if (cmd === '/start' || cmd === '/help' || cmd === '/menu') {
-    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_KEYBOARD })
+  if (cmd === '/start' || cmd === '/menu') {
+    await sendMessage(chatId, START_TEXT, { reply_markup: MENU_INLINE })
+    return
+  }
+
+  if (cmd === '/help') {
+    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
     return
   }
 
@@ -161,12 +199,14 @@ async function handleMessage(
     if (url) {
       await doFind(base, chatId, url)
     } else {
-      await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau pakai /search &lt;judul lagu&gt;.')
+      await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau tekan ikon di bawah.', {
+        reply_markup: MENU_INLINE,
+      })
     }
     return
   }
 
-  if (isPrivate) await sendMessage(chatId, `❓ Command tidak dikenal.\n\n${BOT_HELP}`)
+  if (isPrivate) await sendMessage(chatId, `❓ Command tidak dikenal.\n\n${BOT_HELP}`, { reply_markup: MENU_INLINE })
 }
 
 // ---------- /find ----------
@@ -229,7 +269,7 @@ async function doSearch(base: string, chatId: number, query: string) {
 
   if (items.length === 0) {
     await sendMessage(chatId, `🔍 Tidak ada hasil untuk "<b>${escapeHtml(query)}</b>".`, {
-      reply_markup: MENU_KEYBOARD,
+      reply_markup: MENU_INLINE,
     })
     return
   }
@@ -243,6 +283,6 @@ async function doSearch(base: string, chatId: number, query: string) {
     chatId,
     `<b>🔍 Hasil: ${escapeHtml(query)}</b> (${items.length})\n\n${lines.join('\n\n')}\n\n` +
       '<i>Salin link video yang kamu mau, lalu kirim ke sini untuk mengambil preset-nya.</i>',
-    { reply_markup: MENU_KEYBOARD }
+    { reply_markup: MENU_INLINE }
   )
 }
