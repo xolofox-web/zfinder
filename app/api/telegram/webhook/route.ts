@@ -1,6 +1,6 @@
 // app/api/telegram/webhook/route.ts
 import { NextResponse } from 'next/server'
-import { findPresets, searchVideos, type BotPreset, type SearchItem } from '@/lib/zfinder-api'
+import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
 import {
   sendMessage,
@@ -72,53 +72,47 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 // ---------- sesi ----------
 //
-// Sesi per chat. Aktif sejak user menekan Start (atau /start), dan otomatis
-// dianggap berhenti kalau tidak ada aktivitas selama SESSION_TTL.
-// Pengecekan dilakukan saat ada pesan masuk (tanpa timer), jadi aman di serverless.
-//
-// CATATAN: Map di memori hanya hidup selama instance serverless-nya hidup.
-// Untuk produksi (Vercel dll.), ganti isi 4 fungsi di bawah dengan Redis/KV
-// (mis. Upstash: SET session:<chatId> 1 EX 1800 — TTL otomatis 30 menit).
-
-const SESSION_TTL = 30 * 60_000
-
-const g = globalThis as unknown as {
-  __zfSessions?: Map<number, number> // chatId -> waktu aktivitas terakhir
-  __zfNotified?: Set<number> // chat yang sudah diberi tahu "sesi tidak aktif"
-}
-const sessions = (g.__zfSessions ??= new Map())
-const notified = (g.__zfNotified ??= new Set())
+// Sesi disimpan di Supabase (lewat lib/bot-store), jadi terbaca di semua instance
+// serverless dan bisa dipakai cron (/api/cron/sessions) untuk mengirim pesan
+// "Sesi berakhir". Sesi aktif sejak user menekan Start (atau /start) dan dianggap
+// berhenti kalau tidak ada aktivitas selama 30 menit (store.SESSION_TTL).
 
 async function startSession(chatId: number) {
-  sessions.set(chatId, Date.now())
-  notified.delete(chatId)
+  await store.sessionStart(chatId) // sekaligus menghapus tanda "sudah diberi tahu"
   await store.incr('start').catch(() => undefined)
 }
 
 async function stopSession(chatId: number) {
-  sessions.delete(chatId)
-  notified.add(chatId) // sudah ditampilkan pesan berhenti, jangan spam lagi
+  await store.sessionStop(chatId) // sekaligus menandai "sudah diberi tahu"
 }
 
 // Mengembalikan true kalau sesi aktif, sekaligus memperpanjang masa aktifnya.
 async function touchSession(chatId: number): Promise<boolean> {
-  const now = Date.now()
-  const last = sessions.get(chatId)
-  if (last !== undefined && now - last < SESSION_TTL) {
-    sessions.set(chatId, now)
-    return true
-  }
-  sessions.delete(chatId)
-  // bersihkan sesi kedaluwarsa lain
-  for (const [k, t] of sessions) if (now - t >= SESSION_TTL) sessions.delete(k)
-  return false
+  return store.sessionTouch(chatId)
 }
 
 // Bot "mati": hanya memberi tahu satu kali, setelah itu diam sampai Start ditekan.
 async function notifyInactive(chatId: number) {
-  if (notified.has(chatId)) return
-  notified.add(chatId)
+  if (await store.wasNotified(chatId)) return
+  await store.markNotified(chatId)
   await sendMessage(chatId, INACTIVE_TEXT, { reply_markup: START_INLINE })
+}
+
+// ---------- blokir & mode perawatan ----------
+
+const MAINT_TEXT = '🛠 <b>Bot sedang dalam perawatan.</b>\nCoba lagi beberapa saat lagi.'
+
+// false kalau pengguna diblokir atau bot sedang perawatan. Admin selalu lolos.
+async function allowed(chatId: number, notify = true): Promise<boolean> {
+  if (ADMIN_IDS.has(chatId)) return true
+  if (await store.isBlocked(chatId)) return false
+  if (await store.isMaintenance()) {
+    if (notify && (await store.shouldNotifyMaint(chatId))) {
+      await sendMessage(chatId, MAINT_TEXT).catch(() => undefined)
+    }
+    return false
+  }
+  return true
 }
 
 // ---------- helpers ----------
@@ -176,7 +170,7 @@ export async function POST(req: Request) {
       const cbMessageId = (cb.message as unknown as { message_id?: number } | undefined)?.message_id
       try {
         if (cbChatId > 0) await store.touchUser(cbChatId)
-        await handleCallback(cbChatId, cb.data, cbMessageId)
+        if (await allowed(cbChatId)) await handleCallback(cbChatId, cb.data, cbMessageId)
       } catch {
         /* abaikan */
       }
@@ -195,7 +189,9 @@ export async function POST(req: Request) {
   // Diproses sebelum respons dikirim: di serverless, proses yang dibiarkan jalan
   // setelah respons bisa dimatikan di tengah jalan.
   try {
-    await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text)
+    if (await allowed(chatId, isPrivate)) {
+      await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text)
+    }
   } catch (e) {
     await store.incr('error').catch(() => undefined)
     await sendMessage(
@@ -302,7 +298,7 @@ async function handleMessage(
   }
 
   // Perintah admin: hanya untuk ID di TELEGRAM_ADMIN_IDS, tidak terikat sesi
-  if (isPrivate && ADMIN_IDS.has(chatId) && ['/admin', '/stats', '/broadcast', '/reports'].includes(cmd)) {
+  if (isPrivate && ADMIN_IDS.has(chatId) && ['/admin', '/stats', '/broadcast', '/reports', '/block', '/unblock', '/maint'].includes(cmd)) {
     await handleAdmin(chatId, cmd, text)
     return
   }
@@ -493,10 +489,28 @@ async function sendVideoInfo(
 
 // ---------- /find ----------
 
+// Tipe hasil findPresets (dipakai supaya hasil cache bertipe sama).
+type Found = Awaited<ReturnType<typeof findPresets>>
+
 async function doFind(base: string, chatId: number, videoUrl: string) {
   await sendChatAction(chatId, 'typing')
   await store.incr('find').catch(() => undefined)
-  const { video, presets } = await findPresets(base, videoUrl)
+
+  // Pakai cache dulu supaya link yang sama tidak diambil ulang dari API.
+  let found = (await store.getFindCache(videoUrl).catch(() => null)) as unknown as Found | null
+  if (found) {
+    await store.incr('cache_hit').catch(() => undefined)
+  } else {
+    found = await findPresets(base, videoUrl)
+    await store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined)
+  }
+  const { video, presets: all } = found
+
+  // Preset yang sudah banyak dilaporkan mati disembunyikan.
+  const counts = await store
+    .reportCounts(all.map((p) => p.url))
+    .catch(() => ({}) as Record<string, number>)
+  const presets = all.filter((p) => (counts[p.url] ?? 0) < store.REPORT_HIDE)
 
   const lines = [
     `🎬 <b>${escapeHtml(handle(video.author))}</b>`,
@@ -510,14 +524,16 @@ async function doFind(base: string, chatId: number, videoUrl: string) {
   if (presets.length === 0) {
     await sendMessage(
       chatId,
-      '❌ Preset tidak ditemukan untuk video ini.\n<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>'
+      all.length > 0
+        ? '⚠️ Semua preset untuk video ini sudah dilaporkan mati oleh pengguna lain.'
+        : '❌ Preset tidak ditemukan untuk video ini.\n<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>'
     )
     return
   }
 
   const shown = presets.slice(0, MAX_PRESETS)
   for (let i = 0; i < shown.length; i++) {
-    await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl)
+    await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl, counts[shown[i].url] ?? 0)
   }
   if (presets.length > shown.length) {
     await sendMessage(chatId, `… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
@@ -543,7 +559,8 @@ async function sendPreset(
   n: number,
   total: number,
   videoAuthor: string,
-  videoUrl: string
+  videoUrl: string,
+  reports = 0
 ) {
   const badges = [p.size, p.source === 'Dari pemilik video' ? p.source : undefined].filter(Boolean)
   const who = handle(p.author || videoAuthor) + (p.source === 'Dari komentar' ? ' · Dari komentar' : '')
@@ -552,6 +569,9 @@ async function sendPreset(
     `<b>Preset ${n}/${total}</b>${badges.length ? '  ·  ' + escapeHtml(badges.join(' · ')) : ''}`,
     escapeHtml(who),
     `<code>${escapeHtml(p.url)}</code>`,
+    ...(reports >= store.REPORT_WARN
+      ? [`⚠️ <i>Dilaporkan mati ${reports} kali, mungkin sudah tidak bisa dipakai.</i>`]
+      : []),
   ].join('\n')
 
   const refId = await store.saveRef({ url: p.url, videoUrl, author: p.author || videoAuthor })
@@ -586,7 +606,15 @@ function renderSearchPage(query: string, items: SearchItem[], page: number) {
 async function doSearch(base: string, chatId: number, query: string) {
   await sendChatAction(chatId, 'typing')
   await store.incr('search').catch(() => undefined)
-  const items = await searchVideos(base, query)
+
+  // Pakai cache dulu (15 menit) supaya pencarian yang sama tidak diulang ke API.
+  let items: SearchItem[] | null = await store.getQueryCache(query).catch(() => null)
+  if (items) {
+    await store.incr('cache_hit').catch(() => undefined)
+  } else {
+    items = await searchVideos(base, query)
+    if (items.length > 0) await store.setQueryCache(query, items).catch(() => undefined)
+  }
 
   if (items.length === 0) {
     await sendMessage(chatId, `🔍 Tidak ada hasil untuk "<b>${escapeHtml(query)}</b>".`, {
@@ -659,7 +687,8 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
 
 const BROADCAST_PROMPT = '📢 Ketik isi pengumuman yang mau dikirim ke semua pengguna:'
 
-const ADMIN_TEXT = '<b>🛠 Panel Admin</b>\nPilih menu di bawah.'
+const ADMIN_TEXT =
+  '<b>🛠 Panel Admin</b>\nPilih menu di bawah.\n\n<b>Perintah:</b>\n<code>/block ID</code> · <code>/unblock ID</code>\n<code>/maint on</code> · <code>/maint off</code>'
 
 // Satu tabel tombol untuk semua fitur admin
 const ADMIN_PANEL = {
@@ -676,8 +705,6 @@ const nowWIB = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(11,
 
 async function buildStats(): Promise<string> {
   const st = await store.getStats()
-  const now = Date.now()
-  const live = [...sessions.values()].filter((t) => now - t < SESSION_TTL).length
   const block = (o: Record<string, number>) =>
     [
       `🔗 Cari preset: <b>${o.find}</b> (ketemu ${o.find_ok} · kosong ${o.find_empty})`,
@@ -689,13 +716,13 @@ async function buildStats(): Promise<string> {
 
   return (
     `<b>📊 Statistik ZFinder Bot</b>\n\n` +
-    `👥 Pengguna: <b>${st.users}</b> · aktif 24 jam: <b>${st.active24h}</b> · sesi aktif sekarang: <b>${live}</b>\n\n` +
+    `👥 Pengguna: <b>${st.users}</b> · aktif 24 jam: <b>${st.active24h}</b> · sesi aktif sekarang: <b>${st.live}</b> · diblokir: <b>${st.blocked}</b>\n\n` +
     `<b>Hari ini (${st.day})</b>\n${block(st.today)}\n\n` +
     `<b>Total</b>\n${block(st.total)}\n\n` +
     `🕒 ${nowWIB()}` +
     (store.PERSISTENT
       ? ''
-      : '\n<i>⚠️ Data disimpan di memori server, jadi bisa reset saat server restart. Pakai Redis untuk data permanen.</i>')
+      : '\n<i>⚠️ Supabase belum dikonfigurasi (SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY).</i>')
   )
 }
 
@@ -749,6 +776,35 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
     await sendMessage(chatId, await buildReports(), { reply_markup: ADMIN_PANEL })
     return
   }
+  if (cmd === '/block' || cmd === '/unblock') {
+    const id = Number(text.replace(/^\S+\s*/, '').trim())
+    if (!Number.isFinite(id) || id <= 0) {
+      await sendMessage(chatId, `⚠️ Format: <code>${cmd} ID_TELEGRAM</code>`)
+      return
+    }
+    if (cmd === '/block') {
+      await store.blockUser(id)
+      await store.sessionStop(id) // hentikan sesinya tanpa mengirim pesan
+      await sendMessage(chatId, `⛔ Pengguna <code>${id}</code> diblokir.`, { reply_markup: ADMIN_PANEL })
+    } else {
+      await store.unblockUser(id)
+      await sendMessage(chatId, `✅ Blokir pengguna <code>${id}</code> dibuka.`, { reply_markup: ADMIN_PANEL })
+    }
+    return
+  }
+  if (cmd === '/maint') {
+    const mode = text.replace(/^\S+\s*/, '').trim().toLowerCase()
+    if (mode !== 'on' && mode !== 'off') {
+      const now = (await store.isMaintenance()) ? 'AKTIF' : 'mati'
+      await sendMessage(chatId, `🛠 Mode perawatan: <b>${now}</b>\nPakai <code>/maint on</code> atau <code>/maint off</code>.`)
+      return
+    }
+    await store.setMaintenance(mode === 'on')
+    await sendMessage(chatId, mode === 'on' ? '🛠 Mode perawatan <b>diaktifkan</b>.' : '✅ Mode perawatan <b>dimatikan</b>.', {
+      reply_markup: ADMIN_PANEL,
+    })
+    return
+  }
   if (cmd === '/broadcast') {
     // Ambil dari teks asli supaya baris baru tetap terjaga
     const body = text.replace(/^\S+\s*/, '').trim()
@@ -800,6 +856,7 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
   await sendMessage(chatId, `⏳ Mengirim ke ${users.length} pengguna…`)
 
   const text = `📢 <b>Pengumuman</b>\n\n${escapeHtml(body)}`
+  const already = await store.sentSet(body)
   const t0 = Date.now()
   let ok = 0
   let fail = 0
@@ -808,10 +865,10 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
   for (let i = 0; i < users.length; i++) {
     const uid = users[i]
     // Sudah menerima pengumuman yang sama pada pengiriman sebelumnya
-    if (await store.wasSent(body, uid)) continue
+    if (already.has(uid)) continue
     // Sisakan waktu sebelum batas maxDuration (60 detik)
     if (Date.now() - t0 > 50_000) {
-      left = users.slice(i).length
+      left = users.slice(i).filter((u) => !already.has(u)).length
       break
     }
     try {
