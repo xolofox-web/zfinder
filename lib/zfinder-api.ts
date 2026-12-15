@@ -16,6 +16,8 @@ export type BotVideo = {
   likes?: number | string
   comments?: number | string
   musicTitle?: string
+  playUrl?: string // URL file video (hdplay / play) dari backend
+  cover?: string // URL gambar cover
 }
 
 export type FindResult = { video: BotVideo; presets: BotPreset[] }
@@ -42,6 +44,9 @@ async function callApi(base: string, path: string, params: Record<string, string
   }
   return json
 }
+
+const httpUrl = (v: unknown): string | undefined =>
+  typeof v === 'string' && /^https?:\/\//i.test(v) ? v : undefined
 
 function nameOf(raw: any, fallback: string): string {
   if (!raw) return fallback
@@ -90,6 +95,8 @@ export async function findPresets(base: string, videoUrl: string): Promise<FindR
       likes: s.digg_count ?? s.likes ?? vData.digg_count,
       comments: s.comment_count ?? s.comments ?? vData.comment_count,
       musicTitle: typeof rawMusic.title === 'string' ? rawMusic.title : undefined,
+      playUrl: httpUrl(vData.hdplay) ?? httpUrl(vData.play) ?? httpUrl(dataWrap.rawVideoUrl),
+      cover: httpUrl(vData.cover) ?? httpUrl(dataWrap.cover),
     },
     presets,
   }
