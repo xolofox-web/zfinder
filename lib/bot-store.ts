@@ -504,12 +504,13 @@ export async function cleanup() {
 // ======================================================================
 
 const FAV_MAX = 50
-const favId = (url: string) => sha(url).slice(0, 10)
+export const favIdOf = (url: string) => sha(url).slice(0, 10)
 
-export type FavItem = { id: string; url: string; videoUrl: string; author: string }
+export type FavItem = { id: string; url: string; videoUrl: string; author: string; at: string }
 
+// Satu preset hanya bisa tersimpan sekali per pengguna (kunci utama chat_id + id).
 export async function addFavorite(chatId: number, ref: Ref): Promise<'added' | 'exists' | 'full'> {
-  const id = favId(ref.url)
+  const id = favIdOf(ref.url)
   const { data: found, error: e1 } = await db()
     .from('bot_favorites')
     .select('id')
@@ -537,15 +538,20 @@ export async function addFavorite(chatId: number, ref: Ref): Promise<'added' | '
   return 'added'
 }
 
-export async function listFavorites(chatId: number, limit = 10): Promise<{ total: number; items: FavItem[] }> {
+// Daftar favorit terbaru dulu. offset dipakai untuk halaman berikutnya.
+export async function listFavorites(
+  chatId: number,
+  limit = 10,
+  offset = 0
+): Promise<{ total: number; items: FavItem[] }> {
   const [total, res] = await Promise.all([
     countRows('bot_favorites', (q) => q.eq('chat_id', chatId)),
     db()
       .from('bot_favorites')
-      .select('id,url,video_url,author')
+      .select('id,url,video_url,author,created_at')
       .eq('chat_id', chatId)
       .order('created_at', { ascending: false })
-      .limit(limit),
+      .range(offset, offset + limit - 1),
   ])
   fail(res.error, 'listFavorites')
   const items = (res.data ?? []).map((r: any) => ({
@@ -553,13 +559,31 @@ export async function listFavorites(chatId: number, limit = 10): Promise<{ total
     url: String(r.url),
     videoUrl: String(r.video_url ?? ''),
     author: String(r.author ?? ''),
+    at: String(r.created_at),
   }))
   return { total, items }
+}
+
+// Dari daftar URL preset, mana saja yang sudah ada di favorit pengguna ini.
+export async function favoriteUrls(chatId: number, urls: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (urls.length === 0) return out
+  const ids = [...new Set(urls.map(favIdOf))]
+  const { data, error } = await db().from('bot_favorites').select('id').eq('chat_id', chatId).in('id', ids)
+  fail(error, 'favoriteUrls')
+  const have = new Set((data ?? []).map((r: any) => String(r.id)))
+  for (const u of urls) if (have.has(favIdOf(u))) out.add(u)
+  return out
 }
 
 export async function removeFavorite(chatId: number, id: string) {
   const { error } = await db().from('bot_favorites').delete().eq('chat_id', chatId).eq('id', id)
   fail(error, 'removeFavorite')
+}
+
+export async function clearFavorites(chatId: number) {
+  const { error } = await db().from('bot_favorites').delete().eq('chat_id', chatId)
+  fail(error, 'clearFavorites')
 }
 
 // ======================================================================
@@ -568,15 +592,17 @@ export async function removeFavorite(chatId: number, id: string) {
 
 const histId = (videoUrl: string) => sha(normalizeUrl(videoUrl)).slice(0, 10)
 
-export type HistItem = { id: string; videoUrl: string; author: string; presets: number; at: string }
+export type HistItem = { id: string; videoUrl: string; author: string; title: string; presets: number; at: string }
 
-export async function addHistory(chatId: number, h: { videoUrl: string; author: string; presets: number }) {
+// Dipanggil tiap video berhasil dibuka; kalau sudah ada, waktunya diperbarui (naik ke paling atas).
+export async function addHistory(chatId: number, h: { videoUrl: string; author: string; title?: string; presets: number }) {
   const { error } = await db().from('bot_history').upsert(
     {
       chat_id: chatId,
       id: histId(h.videoUrl),
       video_url: h.videoUrl,
       author: h.author ?? '',
+      title: h.title ?? '',
       presets: h.presets,
       found_at: iso(Date.now()),
     },
@@ -585,21 +611,30 @@ export async function addHistory(chatId: number, h: { videoUrl: string; author: 
   fail(error, 'addHistory')
 }
 
-export async function listHistory(chatId: number, limit = 10): Promise<HistItem[]> {
-  const { data, error } = await db()
-    .from('bot_history')
-    .select('id,video_url,author,presets,found_at')
-    .eq('chat_id', chatId)
-    .order('found_at', { ascending: false })
-    .limit(limit)
-  fail(error, 'listHistory')
-  return (data ?? []).map((r: any) => ({
+export async function listHistory(
+  chatId: number,
+  limit = 10,
+  offset = 0
+): Promise<{ total: number; items: HistItem[] }> {
+  const [total, res] = await Promise.all([
+    countRows('bot_history', (q) => q.eq('chat_id', chatId)),
+    db()
+      .from('bot_history')
+      .select('id,video_url,author,title,presets,found_at')
+      .eq('chat_id', chatId)
+      .order('found_at', { ascending: false })
+      .range(offset, offset + limit - 1),
+  ])
+  fail(res.error, 'listHistory')
+  const items = (res.data ?? []).map((r: any) => ({
     id: String(r.id),
     videoUrl: String(r.video_url),
     author: String(r.author ?? ''),
+    title: String(r.title ?? ''),
     presets: Number(r.presets ?? 0),
     at: String(r.found_at),
   }))
+  return { total, items }
 }
 
 export async function getHistoryVideo(chatId: number, id: string): Promise<string | null> {
@@ -611,6 +646,16 @@ export async function getHistoryVideo(chatId: number, id: string): Promise<strin
     .maybeSingle()
   fail(error, 'getHistoryVideo')
   return data ? String(data.video_url) : null
+}
+
+export async function removeHistory(chatId: number, id: string) {
+  const { error } = await db().from('bot_history').delete().eq('chat_id', chatId).eq('id', id)
+  fail(error, 'removeHistory')
+}
+
+export async function clearHistory(chatId: number) {
+  const { error } = await db().from('bot_history').delete().eq('chat_id', chatId)
+  fail(error, 'clearHistory')
 }
 
 // ======================================================================
