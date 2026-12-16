@@ -13,43 +13,63 @@ import {
 export const runtime = 'nodejs'
 export const maxDuration = 60
 
-const START_TEXT = `<b>🤖 ZFinder Bot</b>
-Cari link preset Alight Motion dari video TikTok / Instagram.
+const START_TEXT = `👋 <b>WELCOME TO ZFINDER</b>
 
-✅ <b>Sesi dimulai.</b> Sesi berhenti otomatis kalau 30 menit tidak dipakai.
+Selamat datang di <b>ZFinder — Preset Finder!</b>
 
-Kirim link video langsung, atau tekan tombol di bawah.`
+Platform pencarian preset Alight Motion yang memudahkan kamu menemukan berbagai preset dari video TikTok maupun Instagram. Cukup kirim link video atau cari berdasarkan judul lagu, dan biarkan ZFinder membantu menemukan preset yang kamu cari.
 
-const BOT_HELP = `<b>🤖 ZFinder Bot</b>
-Cari link preset Alight Motion dari video TikTok / Instagram.
+<b>HOW TO USE</b>
 
-<b>Link</b> : tempel link video untuk ambil preset
-<b>Cari</b> : cari video lewat judul lagu
-<b>Bantuan</b> : tampilkan bantuan ini
-<b>Stop</b> : hentikan sesi
+<blockquote><b>🔗 Cari melalui link video</b>
+Kirim link video TikTok atau Instagram.
+ZFinder akan memproses link dan mencari preset terkait.</blockquote>
 
-<i>Sesi berhenti otomatis setelah 30 menit tidak dipakai. Tekan Start untuk memulai lagi.</i>
-<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>`
+<blockquote><b>🔎 Cari melalui judul lagu</b>
+Masukkan judul lagu yang digunakan dalam video.
+Temukan video dan preset yang sesuai dengan pencarianmu.</blockquote>
+
+<b>SESSION INFORMATION</b>
+
+<blockquote>🟢 <b>Status:</b> Sesi aktif
+⏱️ <b>Batas sesi:</b> 30 menit tanpa aktivitas
+⚙️ <b>Sistem:</b> Berhenti otomatis jika tidak digunakan.</blockquote>`
+
+const BOT_HELP = `📖 <b>Bantuan ZFinder</b>
+
+<b>🔗 Kirim Link</b>
+Tempel link video TikTok / Instagram untuk mengambil preset-nya.
+
+<b>🔎 Cari Lagu</b>
+Cari video lewat judul lagu, lalu salin link yang kamu mau.
+
+<b>⏹ Stop</b>
+Hentikan sesi. Tekan Start untuk memulai lagi.
+
+<i>Sesi berhenti otomatis setelah 30 menit tidak dipakai.</i>
+<i>Preset hanya ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>`
 
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 
 const INACTIVE_TEXT =
-  '⏸ <b>Sesi tidak aktif.</b>\nBot berhenti karena tidak dipakai selama 30 menit (atau kamu belum memulai).\n\nTekan <b>Start</b> untuk memulai lagi.'
+  '⏸ <b>Sesi tidak aktif</b>\nBot berhenti karena 30 menit tidak dipakai (atau belum dimulai).\n\nTekan <b>Start</b> untuk mulai lagi.'
 
 // Tombol Start (dipakai saat sesi belum / tidak aktif)
 const START_INLINE = {
   inline_keyboard: [[{ text: '▶️ Start', callback_data: 'session:start' }]],
 }
 
-// Menu tombol teks + tombol Stop, menempel di pesan bot.
+// Menu tombol (2 x 2), menempel di pesan bot.
 const MENU_INLINE = {
   inline_keyboard: [
     [
-      { text: '🔗 Link', callback_data: 'menu:link' },
-      { text: '🔎 Search', callback_data: 'menu:search' },
-      { text: '❓ Help', callback_data: 'menu:help' },
+      { text: '🔗 Kirim Link', callback_data: 'menu:link' },
+      { text: '🔎 Cari Lagu', callback_data: 'menu:search' },
     ],
-    [{ text: '⏹ Stop', callback_data: 'session:stop' }],
+    [
+      { text: '❓ Bantuan', callback_data: 'menu:help' },
+      { text: '⏹ Stop', callback_data: 'session:stop' },
+    ],
   ],
 }
 
