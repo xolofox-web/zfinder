@@ -35,19 +35,27 @@ Temukan video dan preset yang sesuai dengan pencarianmu.</blockquote>
 ⏱️ <b>Batas sesi:</b> 30 menit tanpa aktivitas
 ⚙️ <b>Sistem:</b> Berhenti otomatis jika tidak digunakan.</blockquote>`
 
-const BOT_HELP = `📖 <b>Bantuan ZFinder</b>
+const BOT_HELP = `📖 <b>PANDUAN PENGGUNAAN ZFINDER</b>
 
-<b>🔗 Kirim Link</b>
-Tempel link video TikTok / Instagram untuk mengambil preset-nya.
+Belum tahu cara menggunakan ZFinder? Ikuti panduan berikut agar pencarian preset menjadi lebih mudah!
 
-<b>🔎 Cari Lagu</b>
-Cari video lewat judul lagu, lalu salin link yang kamu mau.
+🔗 <b>KIRIM LINK VIDEO</b>
+Kirim atau tempel link video dari TikTok maupun Instagram. ZFinder akan membantu mencari preset yang tersedia dari video tersebut.
 
-<b>⏹ Stop</b>
-Hentikan sesi. Tekan Start untuk memulai lagi.
+🔎 <b>CARI BERDASARKAN LAGU</b>
+Masukkan judul lagu yang digunakan dalam video. Temukan video yang sesuai, lalu salin link untuk memulai pencarian preset.
 
-<i>Sesi berhenti otomatis setelah 30 menit tidak dipakai.</i>
-<i>Preset hanya ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>`
+⏹ <b>STOP SESSION</b>
+Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakannya kembali, cukup tekan "/start".
+
+⚙️ <b>INFORMASI TAMBAHAN</b>
+<blockquote>🟢 Sesi aktif selama digunakan.
+⏱️ Sesi berhenti otomatis setelah 30 menit tanpa aktivitas.
+📌 Link preset hanya tersedia jika pembuat video mencantumkannya di deskripsi atau komentar.</blockquote>
+
+━━━━━━━━━━━━━━━━━━
+
+<b>TIPS:</b> Pastikan link video yang dikirim benar agar proses pencarian berjalan dengan lancar.`
 
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 
