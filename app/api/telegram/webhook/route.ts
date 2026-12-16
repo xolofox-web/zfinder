@@ -297,6 +297,16 @@ async function handleMessage(
     return
   }
 
+  // Admin membalas prompt "Ketik ID ..." dari tombol Blokir / Buka Blokir
+  if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyText?.startsWith(BLOCK_PROMPT)) {
+    await setBlocked(chatId, text, true)
+    return
+  }
+  if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyText?.startsWith(UNBLOCK_PROMPT)) {
+    await setBlocked(chatId, text, false)
+    return
+  }
+
   // Perintah admin: hanya untuk ID di TELEGRAM_ADMIN_IDS, tidak terikat sesi
   if (isPrivate && ADMIN_IDS.has(chatId) && ['/admin', '/stats', '/broadcast', '/reports', '/block', '/unblock', '/maint'].includes(cmd)) {
     await handleAdmin(chatId, cmd, text)
@@ -687,18 +697,41 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
 
 const BROADCAST_PROMPT = '📢 Ketik isi pengumuman yang mau dikirim ke semua pengguna:'
 
-const ADMIN_TEXT =
-  '<b>🛠 Panel Admin</b>\nPilih menu di bawah.\n\n<b>Perintah:</b>\n<code>/block ID</code> · <code>/unblock ID</code>\n<code>/maint on</code> · <code>/maint off</code>'
+const BLOCK_PROMPT = '🚫 Ketik ID Telegram pengguna yang mau diblokir:'
+const UNBLOCK_PROMPT = '✅ Ketik ID Telegram pengguna yang mau dibuka blokirnya:'
+
+async function adminText(): Promise<string> {
+  const maint = await store.isMaintenance().catch(() => false)
+  return (
+    '<b>🛠 Panel Admin</b>\n' +
+    `Mode perawatan: <b>${maint ? 'AKTIF 🔴' : 'mati 🟢'}</b>\n\n` +
+    'Pilih menu di bawah.\n' +
+    '<i>Jalan pintas: /block ID · /unblock ID · /maint on|off</i>'
+  )
+}
 
 // Satu tabel tombol untuk semua fitur admin
-const ADMIN_PANEL = {
-  inline_keyboard: [
-    [
-      { text: '📊 Stats', callback_data: 'adm:stats' },
-      { text: '🚩 Reports', callback_data: 'adm:reports' },
+async function adminPanel() {
+  const maint = await store.isMaintenance().catch(() => false)
+  return {
+    inline_keyboard: [
+      [
+        { text: '📊 Stats', callback_data: 'adm:stats' },
+        { text: '🚩 Reports', callback_data: 'adm:reports' },
+      ],
+      [{ text: '📢 Broadcast', callback_data: 'adm:broadcast' }],
+      [
+        { text: '🚫 Blokir', callback_data: 'adm:block' },
+        { text: '✅ Buka Blokir', callback_data: 'adm:unblock' },
+      ],
+      [
+        {
+          text: maint ? '🔴 Perawatan: AKTIF (ketuk untuk matikan)' : '🟢 Perawatan: mati (ketuk untuk aktifkan)',
+          callback_data: 'adm:maint',
+        },
+      ],
     ],
-    [{ text: '📢 Broadcast', callback_data: 'adm:broadcast' }],
-  ],
+  }
 }
 
 const nowWIB = () => new Date(Date.now() + 7 * 3600_000).toISOString().slice(11, 19) + ' WIB'
@@ -746,50 +779,83 @@ async function showAdmin(chatId: number, messageId: number | undefined, text: st
       text,
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
-      reply_markup: ADMIN_PANEL,
+      reply_markup: await adminPanel(),
     }))
-  if (!edited) await sendMessage(chatId, text, { reply_markup: ADMIN_PANEL })
+  if (!edited) await sendMessage(chatId, text, { reply_markup: await adminPanel() })
 }
 
 async function handleAdminAction(chatId: number, messageId: number | undefined, action: string) {
-  if (action === 'menu') return showAdmin(chatId, messageId, ADMIN_TEXT)
+  if (action === 'menu') return showAdmin(chatId, messageId, await adminText())
   if (action === 'stats') return showAdmin(chatId, messageId, await buildStats())
   if (action === 'reports') return showAdmin(chatId, messageId, await buildReports())
   if (action === 'broadcast') {
     await sendMessage(chatId, BROADCAST_PROMPT, {
       reply_markup: { force_reply: true, input_field_placeholder: 'Isi pengumuman…' },
     })
+    return
+  }
+  if (action === 'block') {
+    await sendMessage(chatId, `${BLOCK_PROMPT}\n<i>ID bisa dilihat pengguna lewat perintah /myid.</i>`, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'ID Telegram…' },
+    })
+    return
+  }
+  if (action === 'unblock') {
+    const list = await store.listBlocked().catch(() => [] as number[])
+    const info = list.length
+      ? `\n\nSedang diblokir:\n${list.slice(0, 30).map((id) => `<code>${id}</code>`).join('\n')}`
+      : '\n\n<i>Belum ada pengguna yang diblokir.</i>'
+    await sendMessage(chatId, UNBLOCK_PROMPT + info, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'ID Telegram…' },
+    })
+    return
+  }
+  if (action === 'maint') {
+    const on = !(await store.isMaintenance())
+    await store.setMaintenance(on)
+    return showAdmin(chatId, messageId, await adminText())
+  }
+}
+
+// Blokir / buka blokir satu pengguna (dari tombol panel maupun perintah teks).
+async function setBlocked(chatId: number, raw: string, block: boolean) {
+  const id = Number(raw.trim())
+  if (!Number.isInteger(id) || id <= 0) {
+    await sendMessage(chatId, '⚠️ ID tidak valid. Kirim angka ID Telegram saja, contoh: <code>123456789</code>', {
+      reply_markup: await adminPanel(),
+    })
+    return
+  }
+  if (block && ADMIN_IDS.has(id)) {
+    await sendMessage(chatId, '⚠️ Admin tidak bisa diblokir.', { reply_markup: await adminPanel() })
+    return
+  }
+  if (block) {
+    await store.blockUser(id)
+    await store.sessionStop(id) // hentikan sesinya tanpa mengirim pesan
+    await sendMessage(chatId, `⛔ Pengguna <code>${id}</code> diblokir.`, { reply_markup: await adminPanel() })
+  } else {
+    await store.unblockUser(id)
+    await sendMessage(chatId, `✅ Blokir pengguna <code>${id}</code> dibuka.`, { reply_markup: await adminPanel() })
   }
 }
 
 // Perintah teks tetap bisa dipakai sebagai jalan pintas.
 async function handleAdmin(chatId: number, cmd: string, text: string) {
   if (cmd === '/admin') {
-    await sendMessage(chatId, ADMIN_TEXT, { reply_markup: ADMIN_PANEL })
+    await sendMessage(chatId, await adminText(), { reply_markup: await adminPanel() })
     return
   }
   if (cmd === '/stats') {
-    await sendMessage(chatId, await buildStats(), { reply_markup: ADMIN_PANEL })
+    await sendMessage(chatId, await buildStats(), { reply_markup: await adminPanel() })
     return
   }
   if (cmd === '/reports') {
-    await sendMessage(chatId, await buildReports(), { reply_markup: ADMIN_PANEL })
+    await sendMessage(chatId, await buildReports(), { reply_markup: await adminPanel() })
     return
   }
   if (cmd === '/block' || cmd === '/unblock') {
-    const id = Number(text.replace(/^\S+\s*/, '').trim())
-    if (!Number.isFinite(id) || id <= 0) {
-      await sendMessage(chatId, `⚠️ Format: <code>${cmd} ID_TELEGRAM</code>`)
-      return
-    }
-    if (cmd === '/block') {
-      await store.blockUser(id)
-      await store.sessionStop(id) // hentikan sesinya tanpa mengirim pesan
-      await sendMessage(chatId, `⛔ Pengguna <code>${id}</code> diblokir.`, { reply_markup: ADMIN_PANEL })
-    } else {
-      await store.unblockUser(id)
-      await sendMessage(chatId, `✅ Blokir pengguna <code>${id}</code> dibuka.`, { reply_markup: ADMIN_PANEL })
-    }
+    await setBlocked(chatId, text.replace(/^\S+\s*/, ''), cmd === '/block')
     return
   }
   if (cmd === '/maint') {
@@ -801,7 +867,7 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
     }
     await store.setMaintenance(mode === 'on')
     await sendMessage(chatId, mode === 'on' ? '🛠 Mode perawatan <b>diaktifkan</b>.' : '✅ Mode perawatan <b>dimatikan</b>.', {
-      reply_markup: ADMIN_PANEL,
+      reply_markup: await adminPanel(),
     })
     return
   }
@@ -819,7 +885,7 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
 async function previewBroadcast(chatId: number, body: string) {
   if (body.length > 3500) {
     await sendMessage(chatId, '⚠️ Pengumuman terlalu panjang (maksimal 3500 karakter).', {
-      reply_markup: ADMIN_PANEL,
+      reply_markup: await adminPanel(),
     })
     return
   }
@@ -848,7 +914,7 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
     return
   }
   if (!yes) {
-    await sendMessage(chatId, '❌ Pengumuman dibatalkan.', { reply_markup: ADMIN_PANEL })
+    await sendMessage(chatId, '❌ Pengumuman dibatalkan.', { reply_markup: await adminPanel() })
     return
   }
 
@@ -891,6 +957,6 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
       (left > 0
         ? `\n⚠️ Belum terkirim (waktu habis): <b>${left}</b>. Kirim ulang perintah /broadcast yang sama, hanya yang belum menerima yang akan dikirimi.`
         : ''),
-    { reply_markup: ADMIN_PANEL }
+    { reply_markup: await adminPanel() }
   )
 }
