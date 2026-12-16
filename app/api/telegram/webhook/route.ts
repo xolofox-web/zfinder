@@ -2,6 +2,8 @@
 import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
+import { filterAlive } from '@/lib/preset-health'
+import { broadcastTargets, runBroadcast, sendDraft, summaryText, type Draft } from '@/lib/broadcast'
 import {
   sendMessage,
   sendChatAction,
@@ -48,6 +50,9 @@ Masukkan judul lagu yang digunakan dalam video. Temukan video yang sesuai, lalu 
 ⏹ <b>STOP SESSION</b>
 Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakannya kembali, cukup tekan "/start".
 
+⭐ <b>FAVORIT, RIWAYAT &amp; POPULER</b>
+Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau Riwayat, atau lihat yang sedang ramai di Populer. Punya masukan? Kirim /saran.
+
 ⚙️ <b>INFORMASI TAMBAHAN</b>
 <blockquote>🟢 Sesi aktif selama digunakan.
 ⏱️ Sesi berhenti otomatis setelah 30 menit tanpa aktivitas.
@@ -58,6 +63,18 @@ Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakann
 <b>TIPS:</b> Pastikan link video yang dikirim benar agar proses pencarian berjalan dengan lancar.`
 
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
+const SARAN_PROMPT = '💬 Ketik saran atau masukan kamu untuk admin:'
+
+// Bagian pesan Telegram yang dipakai bot tapi belum ada di tipe TgUpdate.
+type RawFrom = { username?: string; first_name?: string; last_name?: string }
+type RawMsg = {
+  from?: RawFrom
+  photo?: { file_id: string }[]
+  caption?: string
+  reply_to_message?: { text?: string }
+}
+const whoOf = (f?: RawFrom): store.Who | undefined =>
+  f ? { username: f.username ?? '', name: [f.first_name, f.last_name].filter(Boolean).join(' ') } : undefined
 
 const INACTIVE_TEXT =
   '⏸ <b>Sesi tidak aktif</b>\nBot berhenti karena 30 menit tidak dipakai (atau belum dimulai).\n\nTekan <b>Start</b> untuk mulai lagi.'
@@ -67,7 +84,7 @@ const START_INLINE = {
   inline_keyboard: [[{ text: '▶️ Start', callback_data: 'session:start' }]],
 }
 
-// Menu tombol (2 x 2), menempel di pesan bot.
+// Menu tombol, menempel di pesan bot.
 const MENU_INLINE = {
   inline_keyboard: [
     [
@@ -75,9 +92,14 @@ const MENU_INLINE = {
       { text: '🔎 Cari Lagu', callback_data: 'menu:search' },
     ],
     [
-      { text: '❓ Bantuan', callback_data: 'menu:help' },
-      { text: '⏹ Stop', callback_data: 'session:stop' },
+      { text: '⭐ Favorit', callback_data: 'menu:fav' },
+      { text: '🕘 Riwayat', callback_data: 'menu:hist' },
     ],
+    [
+      { text: '🔥 Populer', callback_data: 'menu:trend' },
+      { text: '❓ Bantuan', callback_data: 'menu:help' },
+    ],
+    [{ text: '⏹ Stop', callback_data: 'session:stop' }],
   ],
 }
 
@@ -225,8 +247,12 @@ export async function POST(req: Request) {
     if (cbChatId !== undefined) {
       const cbMessageId = (cb.message as unknown as { message_id?: number } | undefined)?.message_id
       try {
-        const [, ok] = await Promise.all([cbChatId > 0 ? store.touchUser(cbChatId) : undefined, allowed(cbChatId)])
-        if (ok) await handleCallback(cbChatId, cb.data, cbMessageId)
+        const cbFrom = (cb as unknown as { from?: RawFrom }).from
+        const [, ok] = await Promise.all([
+          cbChatId > 0 ? store.touchUser(cbChatId, whoOf(cbFrom)) : undefined,
+          allowed(cbChatId),
+        ])
+        if (ok) await handleCallback(base, cbChatId, cb.data, cbMessageId)
       } catch (e) {
         await handleError(cbChatId, e)
       }
@@ -236,17 +262,32 @@ export async function POST(req: Request) {
   }
 
   const msg = update.message
-  const text = msg?.text?.trim()
-  if (!msg || !text) return NextResponse.json({ ok: true })
+  const raw = msg as unknown as RawMsg | undefined
+  const photoId = raw?.photo?.length ? raw.photo[raw.photo.length - 1].file_id : undefined
+  const text = (msg?.text ?? raw?.caption ?? '').trim()
+  if (!msg || (!text && !photoId)) return NextResponse.json({ ok: true })
 
   const chatId = msg.chat.id
   const isPrivate = msg.chat.type === 'private'
+
+  // Foto hanya dipakai admin: balasan untuk prompt Broadcast (pengumuman bergambar).
+  if (photoId) {
+    const prompt = raw?.reply_to_message?.text ?? ''
+    if (isPrivate && ADMIN_IDS.has(chatId) && prompt.startsWith(BROADCAST_PROMPT)) {
+      try {
+        await previewBroadcast(chatId, text, photoId)
+      } catch (e) {
+        await handleError(chatId, e)
+      }
+    }
+    return NextResponse.json({ ok: true })
+  }
 
   // Diproses sebelum respons dikirim: di serverless, proses yang dibiarkan jalan
   // setelah respons bisa dimatikan di tengah jalan.
   try {
     const [, ok] = await Promise.all([
-      isPrivate ? store.touchUser(chatId).catch(() => undefined) : undefined,
+      isPrivate ? store.touchUser(chatId, whoOf(raw?.from)).catch(() => undefined) : undefined,
       allowed(chatId, isPrivate),
     ])
     if (ok) {
@@ -259,7 +300,7 @@ export async function POST(req: Request) {
   return NextResponse.json({ ok: true })
 }
 
-async function handleCallback(chatId: number, data?: string, messageId?: number) {
+async function handleCallback(base: string, chatId: number, data?: string, messageId?: number) {
   if (data === 'noop') return
 
   if (data === 'session:start') {
@@ -306,6 +347,24 @@ async function handleCallback(chatId: number, data?: string, messageId?: number)
     return
   }
 
+  if (data?.startsWith('fav:')) return handleFavorite(chatId, messageId, data.slice(4))
+  if (data?.startsWith('favdel:')) return handleFavDel(chatId, messageId, data.slice(7))
+
+  if (data?.startsWith('hist:')) {
+    const videoUrl = await store.getHistoryVideo(chatId, data.slice(5))
+    if (!videoUrl) {
+      await sendMessage(chatId, '⚠️ Riwayat itu sudah tidak ditemukan.', { reply_markup: MENU_INLINE })
+      return
+    }
+    await doFind(base, chatId, videoUrl)
+    return
+  }
+
+  if (data?.startsWith('pq:') || data?.startsWith('pv:')) {
+    await handleTrendPick(base, chatId, data[1] as 'q' | 'v', Number(data.slice(3)))
+    return
+  }
+
   await handleMenuAction(chatId, data)
 }
 
@@ -318,6 +377,12 @@ async function handleMenuAction(chatId: number, data?: string) {
     })
   } else if (data === 'menu:help') {
     await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
+  } else if (data === 'menu:fav') {
+    await showView(chatId, undefined, await renderFavorites(chatId))
+  } else if (data === 'menu:hist') {
+    await showView(chatId, undefined, await renderHistory(chatId))
+  } else if (data === 'menu:trend') {
+    await showView(chatId, undefined, await renderTrending())
   }
 }
 
@@ -353,6 +418,17 @@ async function handleMessage(
     return
   }
 
+  // Admin membalas prompt "Ketik ID ..." (cek pengguna) atau "Balas ke ..." (saran)
+  if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyText?.startsWith(USERINFO_PROMPT)) {
+    await showUserInfo(chatId, text)
+    return
+  }
+  const replyTo = replyText?.match(/^✉️ Balas ke (\d+):/)
+  if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyTo) {
+    await sendAdminReply(chatId, Number(replyTo[1]), text)
+    return
+  }
+
   // Admin membalas prompt "Ketik ID ..." dari tombol Blokir / Buka Blokir
   if (isPrivate && ADMIN_IDS.has(chatId) && !cmd && replyText?.startsWith(BLOCK_PROMPT)) {
     await setBlocked(chatId, text, true)
@@ -364,7 +440,7 @@ async function handleMessage(
   }
 
   // Perintah admin: hanya untuk ID di TELEGRAM_ADMIN_IDS, tidak terikat sesi
-  if (isPrivate && ADMIN_IDS.has(chatId) && ['/admin', '/stats', '/broadcast', '/reports', '/block', '/unblock', '/maint'].includes(cmd)) {
+  if (isPrivate && ADMIN_IDS.has(chatId) && ['/admin', '/stats', '/broadcast', '/reports', '/block', '/unblock', '/maint', '/user', '/jadwal'].includes(cmd)) {
     await handleAdmin(chatId, cmd, text)
     return
   }
@@ -389,6 +465,34 @@ async function handleMessage(
     await sendMessage(chatId, '⏹ <b>Sesi dihentikan.</b>\nTekan <b>Start</b> kalau mau memakai bot lagi.', {
       reply_markup: START_INLINE,
     })
+    return
+  }
+
+  // Fitur pengguna: favorit, riwayat, populer, saran
+  if (cmd === '/favorit' || cmd === '/fav') {
+    await showView(chatId, undefined, await renderFavorites(chatId))
+    return
+  }
+  if (cmd === '/riwayat' || cmd === '/history') {
+    await showView(chatId, undefined, await renderHistory(chatId))
+    return
+  }
+  if (cmd === '/populer' || cmd === '/trending') {
+    await showView(chatId, undefined, await renderTrending())
+    return
+  }
+  if (cmd === '/saran') {
+    if (!arg) {
+      await sendMessage(chatId, SARAN_PROMPT, {
+        reply_markup: { force_reply: true, input_field_placeholder: 'Tulis saranmu…' },
+      })
+    } else {
+      await submitFeedback(chatId, arg)
+    }
+    return
+  }
+  if (replyText?.startsWith(SARAN_PROMPT) && !cmd) {
+    await submitFeedback(chatId, text)
     return
   }
 
@@ -580,6 +684,7 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
     sendChatAction(chatId, 'typing').catch(() => undefined),
     store.incr('find').catch(() => undefined),
     store.getFindCache(videoUrl).catch(() => null),
+    chatId > 0 ? store.userHit(chatId, 'find').catch(() => undefined) : undefined,
   ])
 
   // Pakai cache dulu supaya link yang sama tidak diambil ulang dari API.
@@ -597,16 +702,10 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
   const counts = await store
     .reportCounts(all.map((p) => p.url))
     .catch(() => ({}) as Record<string, number>)
-  const presets = all.filter((p) => (counts[p.url] ?? 0) < store.REPORT_HIDE)
-  const shown = presets.slice(0, MAX_PRESETS)
+  const visible = all.filter((p) => (counts[p.url] ?? 0) < store.REPORT_HIDE)
 
-  // Siapkan referensi tombol "Laporkan" selagi video dikirim, supaya preset
-  // bisa langsung terkirim begitu video selesai (tanpa menunggu database lagi).
-  const refs = Promise.all(
-    shown.map((p) => store.saveRef({ url: p.url, videoUrl, author: p.author || video.author }))
-  )
-  refs.catch(() => undefined)
-  const statsDone = store.incr(presets.length === 0 ? 'find_empty' : 'find_ok').catch(() => undefined)
+  // Cek otomatis link preset (hidup / mati) selagi video dikirim, jadi tidak menambah waktu tunggu.
+  const health = filterAlive(visible).catch(() => ({ alive: visible, dead: [] as typeof visible, newlyDead: 0 }))
 
   const lines = [
     `🎬 <b>${escapeHtml(handle(video.author))}</b>`,
@@ -615,12 +714,39 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
   if (video.musicTitle) lines.push(`🎵 ${escapeHtml(video.musicTitle)}`)
   await sendVideoInfo(chatId, lines.join('\n'), videoUrl, video as unknown as Record<string, unknown>)
 
+  const { alive: presets, dead, newlyDead } = await health
+  const shown = presets.slice(0, MAX_PRESETS)
+
+  // Siapkan referensi tombol (Favorit / Laporkan) selagi pesan lain dikirim.
+  const refs = Promise.all(
+    shown.map((p) => store.saveRef({ url: p.url, videoUrl, author: p.author || video.author }))
+  )
+  refs.catch(() => undefined)
+
+  const extra: Promise<unknown>[] = [
+    store.incr(presets.length === 0 ? 'find_empty' : 'find_ok').catch(() => undefined),
+  ]
+  if (newlyDead > 0) extra.push(store.incr('dead_auto').catch(() => undefined))
+  if (presets.length > 0) {
+    // Riwayat pengguna + data "Populer"
+    const label = `${handle(video.author)}${video.musicTitle ? ' · ' + video.musicTitle : ''}`.slice(0, 80)
+    extra.push(store.trackTrend('v', store.normalizeUrl(videoUrl), label, videoUrl).catch(() => undefined))
+    if (chatId > 0) {
+      extra.push(
+        store.addHistory(chatId, { videoUrl, author: video.author, presets: presets.length }).catch(() => undefined)
+      )
+    }
+  }
+  const statsDone = Promise.all(extra)
+
   if (presets.length === 0) {
     await sendMessage(
       chatId,
-      all.length > 0
-        ? '⚠️ Semua preset untuk video ini sudah dilaporkan mati oleh pengguna lain.'
-        : '❌ Preset tidak ditemukan untuk video ini.\n<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>'
+      all.length === 0
+        ? '❌ Preset tidak ditemukan untuk video ini.\n<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi atau komentar.</i>'
+        : visible.length === 0
+          ? '⚠️ Semua preset untuk video ini sudah dilaporkan mati oleh pengguna lain.'
+          : '⚠️ Semua preset untuk video ini sudah tidak aktif (linknya mati).'
     )
     await Promise.all([bg, statsDone])
     return
@@ -642,20 +768,27 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
   if (presets.length > shown.length) {
     await sendMessage(chatId, `… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
   }
+  if (dead.length > 0) {
+    await sendMessage(chatId, `🧹 <i>${dead.length} preset yang linknya sudah mati disembunyikan otomatis.</i>`).catch(() => undefined)
+  }
   await Promise.all([bg, statsDone])
 }
 
 type Btn = Record<string, unknown>
 
-// Keyboard di bawah tiap preset: Buka, Salin, dan Laporkan (atau "Sudah dilaporkan").
-function presetKeyboard(url: string, report: { refId: string } | 'done') {
+// Keyboard di bawah tiap preset: Buka, Salin, Favorit, dan Laporkan.
+function presetKeyboard(url: string, o: { refId: string; reported?: boolean; faved?: boolean }) {
   const row: Btn[] = [{ text: 'Buka preset', url }]
   if (url.length <= 256) row.push({ text: 'Salin', copy_text: { text: url } })
-  const reportBtn: Btn =
-    report === 'done'
+  const row2: Btn[] = [
+    o.faved
+      ? { text: '⭐ Tersimpan', callback_data: 'noop' }
+      : { text: '⭐ Favorit', callback_data: `fav:${o.refId}` },
+    o.reported
       ? { text: '✅ Sudah dilaporkan', callback_data: 'noop' }
-      : { text: '🚩 Laporkan', callback_data: `rp:${report.refId}` }
-  return { inline_keyboard: [row, [reportBtn]] }
+      : { text: '🚩 Laporkan', callback_data: `rp:${o.refId}` },
+  ]
+  return { inline_keyboard: [row, row2] }
 }
 
 async function sendPreset(
@@ -725,6 +858,7 @@ async function runSearch(base: string, chatId: number, query: string) {
     sendChatAction(chatId, 'typing').catch(() => undefined),
     store.incr('search').catch(() => undefined),
     store.getQueryCache(query).catch(() => null),
+    chatId > 0 ? store.userHit(chatId, 'search').catch(() => undefined) : undefined,
   ])
 
   // Pakai cache dulu (15 menit) supaya pencarian yang sama tidak diulang ke API.
@@ -747,9 +881,11 @@ async function runSearch(base: string, chatId: number, query: string) {
 
   // Simpan hasil (untuk tombol Prev/Next) sambil mengirim halaman pertama.
   const view = renderSearchPage(query, items, 0)
+  const term = query.trim().toLowerCase().slice(0, 60)
   await Promise.all([
     store.saveSearch(chatId, query, items),
     sendMessage(chatId, view.text, { reply_markup: view.markup }),
+    term.length >= 2 ? store.trackTrend('q', term, term).catch(() => undefined) : undefined,
     bg,
   ])
 }
@@ -804,7 +940,7 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
     (await tgCall('editMessageReplyMarkup', {
       chat_id: chatId,
       message_id: messageId,
-      reply_markup: presetKeyboard(r.url, 'done'),
+      reply_markup: presetKeyboard(r.url, { refId, reported: true }),
     }))
   if (!edited) await sendMessage(chatId, '🚩 Terima kasih, laporan sudah diterima.')
 }
@@ -815,6 +951,7 @@ const BROADCAST_PROMPT = '📢 Ketik isi pengumuman yang mau dikirim ke semua pe
 
 const BLOCK_PROMPT = '🚫 Ketik ID Telegram pengguna yang mau diblokir:'
 const UNBLOCK_PROMPT = '✅ Ketik ID Telegram pengguna yang mau dibuka blokirnya:'
+const USERINFO_PROMPT = '👤 Ketik ID Telegram pengguna yang mau dicek:'
 
 async function adminText(): Promise<string> {
   const maint = await store.isMaintenance().catch(() => false)
@@ -822,7 +959,7 @@ async function adminText(): Promise<string> {
     '<b>🛠 Panel Admin</b>\n' +
     `Mode perawatan: <b>${maint ? 'AKTIF 🔴' : 'mati 🟢'}</b>\n\n` +
     'Pilih menu di bawah.\n' +
-    '<i>Jalan pintas: /block ID · /unblock ID · /maint on|off</i>'
+    '<i>Jalan pintas: /block ID · /unblock ID · /maint on|off · /user ID · /jadwal</i>'
   )
 }
 
@@ -834,9 +971,16 @@ async function adminPanel(extra: Record<string, unknown>[][] = []) {
       ...extra,
       [
         { text: '📊 Stats', callback_data: 'adm:stats' },
-        { text: '🚩 Reports', callback_data: 'adm:reports' },
+        { text: '📈 Tren 7 Hari', callback_data: 'adm:trend' },
       ],
-      [{ text: '📢 Broadcast', callback_data: 'adm:broadcast' }],
+      [
+        { text: '🚩 Reports', callback_data: 'adm:reports' },
+        { text: '👤 Info User', callback_data: 'adm:user' },
+      ],
+      [
+        { text: '📢 Broadcast', callback_data: 'adm:broadcast' },
+        { text: '🗓 Jadwal', callback_data: 'adm:sched' },
+      ],
       [
         { text: '🚫 Blokir', callback_data: 'adm:block' },
         { text: '✅ Buka Blokir', callback_data: 'adm:unblock' },
@@ -861,6 +1005,9 @@ async function buildStats(): Promise<string> {
       `🔎 Pencarian: <b>${o.search}</b>`,
       `▶️ Start: <b>${o.start}</b>`,
       `🚩 Laporan: <b>${o.report}</b>`,
+      `⭐ Favorit disimpan: <b>${o.fav_add}</b>`,
+      `🧹 Preset mati terdeteksi otomatis: <b>${o.dead_auto}</b>`,
+      `💬 Saran masuk: <b>${o.feedback}</b>`,
       `❌ Error: <b>${o.error}</b>`,
     ].join('\n')
 
@@ -927,10 +1074,38 @@ async function handleAdminAction(chatId: number, messageId: number | undefined, 
     await store.clearReports()
     return showReports(chatId, messageId)
   }
-  if (action === 'broadcast') {
-    await sendMessage(chatId, BROADCAST_PROMPT, {
-      reply_markup: { force_reply: true, input_field_placeholder: 'Isi pengumuman…' },
+  if (action === 'trend') return showAdmin(chatId, messageId, await buildTrend())
+  if (action === 'sched') return showSchedule(chatId, messageId)
+  if (action.startsWith('bcx:')) {
+    const ok = await store.cancelBroadcast(action.slice(4))
+    return showSchedule(
+      chatId,
+      messageId,
+      ok ? '✅ Broadcast dibatalkan.' : '⚠️ Tidak bisa dibatalkan (sedang berjalan atau sudah selesai).'
+    )
+  }
+  if (action.startsWith('blk:')) return setBlocked(chatId, action.slice(4), true)
+  if (action.startsWith('ublk:')) return setBlocked(chatId, action.slice(5), false)
+  if (action === 'user') {
+    await sendMessage(chatId, `${USERINFO_PROMPT}\n<i>Contoh: 123456789</i>`, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'ID Telegram…' },
     })
+    return
+  }
+  if (action.startsWith('reply:')) {
+    await sendMessage(chatId, `✉️ Balas ke ${action.slice(6)}:\nKetik pesan untuk pengguna ini.`, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'Balasanmu…' },
+    })
+    return
+  }
+  if (action === 'broadcast') {
+    await sendMessage(
+      chatId,
+      `${BROADCAST_PROMPT}\n\n<i>• Kirim <b>foto + keterangan</b> untuk pengumuman bergambar.\n` +
+        `• Tombol link: tambah baris <code>[tombol] Teks | https://link</code>\n` +
+        `• Jadwal (WIB): <code>[jadwal] 20-12-2026 19:30</code> atau <code>[jadwal] +30m</code> / <code>+2j</code> / <code>+1d</code></i>`,
+      { reply_markup: { force_reply: true, input_field_placeholder: 'Isi pengumuman…' } }
+    )
     return
   }
   if (action === 'block') {
@@ -1021,6 +1196,14 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
     })
     return
   }
+  if (cmd === '/user') {
+    await showUserInfo(chatId, text.replace(/^\S+\s*/, ''))
+    return
+  }
+  if (cmd === '/jadwal') {
+    await showSchedule(chatId, undefined)
+    return
+  }
   if (cmd === '/broadcast') {
     // Ambil dari teks asli supaya baris baru tetap terjaga
     const body = text.replace(/^\S+\s*/, '').trim()
@@ -1032,30 +1215,124 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
   }
 }
 
-// Penerima broadcast: semua pengguna kecuali yang diblokir.
-async function broadcastTargets(): Promise<number[]> {
-  const [users, blocked] = await Promise.all([store.listUsers(), store.listBlocked().catch(() => [] as number[])])
-  const skip = new Set(blocked)
-  return users.filter((u) => !skip.has(u))
+// ---------- waktu ----------
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'Mei', 'Jun', 'Jul', 'Agu', 'Sep', 'Okt', 'Nov', 'Des']
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+// "16 Des 2026 13:20 WIB"
+function fmtWIB(v: string | number): string {
+  const d = new Date((typeof v === 'number' ? v : Date.parse(v)) + 7 * 3600_000)
+  return `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} ${pad2(d.getUTCHours())}:${pad2(d.getUTCMinutes())} WIB`
 }
 
-async function previewBroadcast(chatId: number, body: string) {
-  if (body.length > 3500) {
-    await sendMessage(chatId, '⚠️ Pengumuman terlalu panjang (maksimal 3500 karakter).', {
-      reply_markup: await adminPanel(),
-    })
+// "5 menit lalu"
+function ago(v: string): string {
+  const s = Math.max(0, Math.round((Date.now() - Date.parse(v)) / 1000))
+  if (s < 60) return 'baru saja'
+  if (s < 3600) return `${Math.floor(s / 60)} menit lalu`
+  if (s < 86400) return `${Math.floor(s / 3600)} jam lalu`
+  return `${Math.floor(s / 86400)} hari lalu`
+}
+
+// ---------- broadcast: foto, tombol link, jadwal ----------
+//
+// Admin menulis pengumuman (boleh foto + keterangan). Baris khusus:
+//   [tombol] Teks tombol | https://link
+//   [jadwal] 20-12-2026 19:30      (WIB)   atau   [jadwal] +30m / +2j / +1d
+
+// "+30m" / "+2j" / "+1d" atau tanggal WIB: "2026-12-20 19:30" / "20-12-2026 19:30"
+function parseSchedule(input: string): number | null {
+  const t = input.trim().toLowerCase()
+  const rel = t.match(/^\+\s*(\d+)\s*(m|menit|j|jam|h|d|hari)$/)
+  if (rel) {
+    const n = Number(rel[1])
+    const u = rel[2]
+    const ms = u === 'm' || u === 'menit' ? 60_000 : u === 'j' || u === 'jam' || u === 'h' ? 3_600_000 : 86_400_000
+    return Date.now() + n * ms
+  }
+  let y: number, mo: number, d: number, h: number, mi: number
+  let m = t.match(/^(\d{4})-(\d{1,2})-(\d{1,2})\s+(\d{1,2})[:.](\d{2})$/)
+  if (m) {
+    ;[y, mo, d, h, mi] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])]
+  } else {
+    m = t.match(/^(\d{1,2})[-/](\d{1,2})[-/](\d{4})\s+(\d{1,2})[:.](\d{2})$/)
+    if (!m) return null
+    ;[d, mo, y, h, mi] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4]), Number(m[5])]
+  }
+  if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return null
+  const ms = Date.UTC(y, mo - 1, d, h - 7, mi) // WIB = UTC+7
+  const back = new Date(ms + 7 * 3600_000)
+  return back.getUTCDate() === d ? ms : null // tolak tanggal yang tidak ada (mis. 31 Feb)
+}
+
+function parseBroadcast(input: string, photo?: string): { draft: Draft; runAt?: number } | { error: string } {
+  const body: string[] = []
+  let btn: { text: string; url: string } | undefined
+  let when: string | undefined
+  for (const line of input.split('\n')) {
+    const b = line.match(/^\s*\[tombol\]\s*(.+?)\s*\|\s*(https?:\/\/\S+)\s*$/i)
+    const j = line.match(/^\s*\[jadwal\]\s*(.+?)\s*$/i)
+    if (b) btn = { text: b[1], url: b[2] }
+    else if (j) when = j[1]
+    else body.push(line)
+  }
+
+  const text = body.join('\n').trim()
+  if (!text) return { error: '⚠️ Isi pengumuman kosong.' }
+  const limit = photo ? 900 : 3500
+  if (text.length > limit) {
+    return { error: `⚠️ Pengumuman terlalu panjang (maksimal ${limit} karakter${photo ? ' untuk pengumuman bergambar' : ''}).` }
+  }
+  if (btn && btn.text.length > 40) return { error: '⚠️ Teks tombol terlalu panjang (maksimal 40 karakter).' }
+
+  let runAt: number | undefined
+  if (when) {
+    const t = parseSchedule(when)
+    if (t === null) {
+      return { error: '⚠️ Format jadwal tidak dikenali. Contoh: <code>[jadwal] 20-12-2026 19:30</code> atau <code>[jadwal] +30m</code>' }
+    }
+    if (t < Date.now() + 60_000) return { error: '⚠️ Jadwal harus minimal 1 menit dari sekarang.' }
+    if (t > Date.now() + 30 * 86_400_000) return { error: '⚠️ Jadwal maksimal 30 hari ke depan.' }
+    runAt = t
+  }
+  return { draft: { text, photo, btnText: btn?.text, btnUrl: btn?.url }, runAt }
+}
+
+async function previewBroadcast(chatId: number, input: string, photo?: string) {
+  const parsed = parseBroadcast(input, photo)
+  if ('error' in parsed) {
+    await sendMessage(chatId, parsed.error, { reply_markup: await adminPanel() })
     return
   }
+
+  // Tampilkan persis seperti yang akan diterima pengguna. Sekaligus memvalidasi foto & link tombol.
+  try {
+    await sendDraft(chatId, parsed.draft)
+  } catch (e) {
+    await sendMessage(
+      chatId,
+      `⚠️ Preview gagal: ${escapeHtml(e instanceof Error ? e.message : 'tidak diketahui')}\nPeriksa foto dan link tombolnya.`,
+      { reply_markup: await adminPanel() }
+    )
+    return
+  }
+
   const users = await broadcastTargets()
-  await store.setPending(chatId, body)
+  await store.setPending(chatId, JSON.stringify({ draft: parsed.draft, runAt: parsed.runAt ?? null }))
   await sendMessage(
     chatId,
-    `📢 <b>Preview pengumuman</b>\n\n${escapeHtml(body)}\n\nKirim ke <b>${users.length}</b> pengguna?`,
+    `☝️ <b>Preview pengumuman</b>\n` +
+      (parsed.runAt ? `🗓 Dijadwalkan: <b>${fmtWIB(parsed.runAt)}</b>\n` : '⚡ Dikirim: <b>sekarang</b>\n') +
+      `\nKirim ke <b>${users.length}</b> pengguna?`,
     {
       reply_markup: {
         inline_keyboard: [
           [
-            { text: `✅ Kirim ke ${users.length} pengguna`, callback_data: 'bc:yes' },
+            {
+              text: parsed.runAt ? `🗓 Jadwalkan (${users.length})` : `✅ Kirim ke ${users.length} pengguna`,
+              callback_data: 'bc:yes',
+            },
             { text: '❌ Batal', callback_data: 'bc:no' },
           ],
         ],
@@ -1065,9 +1342,9 @@ async function previewBroadcast(chatId: number, body: string) {
 }
 
 async function handleBroadcastDecision(chatId: number, yes: boolean) {
-  const body = await store.takePending(chatId)
-  if (!body) {
-    await sendMessage(chatId, '⚠️ Tidak ada pengumuman yang menunggu. Buat lagi dengan /broadcast.')
+  const raw = await store.takePending(chatId)
+  if (!raw) {
+    await sendMessage(chatId, '⚠️ Tidak ada pengumuman yang menunggu. Buat lagi lewat tombol 📢 Broadcast.')
     return
   }
   if (!yes) {
@@ -1075,45 +1352,303 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
     return
   }
 
-  const users = await broadcastTargets()
-  await sendMessage(chatId, `⏳ Mengirim ke ${users.length} pengguna…`)
-
-  const text = `📢 <b>Pengumuman</b>\n\n${escapeHtml(body)}`
-  const already = await store.sentSet(body)
-  const t0 = Date.now()
-  let ok = 0
-  let fail = 0
-  let left = 0
-
-  for (let i = 0; i < users.length; i++) {
-    const uid = users[i]
-    // Sudah menerima pengumuman yang sama pada pengiriman sebelumnya
-    if (already.has(uid)) continue
-    // Sisakan waktu sebelum batas maxDuration (60 detik)
-    if (Date.now() - t0 > 50_000) {
-      left = users.slice(i).filter((u) => !already.has(u)).length
-      break
-    }
-    try {
-      await sendMessage(uid, text)
-      await store.markSent(body, uid)
-      ok++
-    } catch (e) {
-      fail++
-      // Pengguna yang memblokir bot / akun nonaktif dibuang dari daftar
-      if (/403|blocked|deactivated|chat not found/i.test(e instanceof Error ? e.message : '')) {
-        await store.removeUser(uid)
-      }
-    }
-    await sleep(40) // jaga di bawah batas kecepatan Telegram
+  let p: { draft: Draft; runAt: number | null }
+  try {
+    p = JSON.parse(raw) as { draft: Draft; runAt: number | null }
+  } catch {
+    await sendMessage(chatId, '⚠️ Data pengumuman rusak. Buat lagi lewat tombol 📢 Broadcast.')
+    return
   }
 
-  await sendMessage(
+  // Terjadwal: simpan saja; cron yang mengirim saat waktunya tiba.
+  if (p.runAt) {
+    const id = await store.createBroadcast(p.draft, p.runAt, chatId, 'pending')
+    await sendMessage(
+      chatId,
+      `🗓 <b>Broadcast dijadwalkan</b>\nWaktu: <b>${fmtWIB(p.runAt)}</b>\nID: <code>${id}</code>\n\n` +
+        '<i>Dikirim oleh cron /api/cron/sessions. Pastikan cron-job.org memanggilnya tiap 5 menit.</i>',
+      { reply_markup: await adminPanel() }
+    )
+    return
+  }
+
+  // Langsung: kirim sekarang. Kalau waktu habis, sisanya dilanjutkan cron.
+  const id = await store.createBroadcast(p.draft, Date.now(), chatId, 'running')
+  await sendMessage(chatId, '⏳ Mengirim pengumuman…')
+  const r = await runBroadcast(id, 45_000)
+  await sendMessage(chatId, r ? summaryText(r) : '⚠️ Broadcast tidak ditemukan.', { reply_markup: await adminPanel() })
+}
+
+// Daftar broadcast yang menunggu / berjalan, dengan tombol batal.
+async function showSchedule(chatId: number, messageId: number | undefined, note?: string) {
+  const rows = await store.listBroadcasts(8)
+  if (rows.length === 0) {
+    await showAdmin(chatId, messageId, `${note ? note + '\n\n' : ''}🗓 Belum ada broadcast terjadwal.`)
+    return
+  }
+  const lines = rows.map((b, i) => {
+    const state = b.status === 'running' ? '🔄 berjalan' : b.sent > 0 ? `⏳ lanjut (terkirim ${b.sent})` : '⏳ menunggu'
+    const excerpt = escapeHtml(b.payload.text.replace(/\s+/g, ' ').slice(0, 50))
+    return `${i + 1}. <b>${fmtWIB(b.runAt)}</b> · ${state}\n   ${excerpt}${b.payload.photo ? ' 🖼' : ''}`
+  })
+  const extra: Record<string, unknown>[][] = []
+  for (let i = 0; i < rows.length; i += 4) {
+    extra.push(rows.slice(i, i + 4).map((b, j) => ({ text: `❌ ${i + j + 1}`, callback_data: `adm:bcx:${b.id}` })))
+  }
+  await showAdmin(
     chatId,
-    `✅ <b>Broadcast selesai</b>\nTerkirim: <b>${ok}</b> · Gagal: <b>${fail}</b>` +
-      (left > 0
-        ? `\n⚠️ Belum terkirim (waktu habis): <b>${left}</b>. Kirim ulang perintah /broadcast yang sama, hanya yang belum menerima yang akan dikirimi.`
-        : ''),
-    { reply_markup: await adminPanel() }
+    messageId,
+    `${note ? note + '\n\n' : ''}<b>🗓 Broadcast terjadwal</b>\n\n${lines.join('\n\n')}\n\n<i>Tombol ❌ membatalkan yang belum berjalan.</i>`,
+    extra
   )
+}
+
+// ---------- admin: tren 7 hari, info pengguna, balas saran ----------
+
+async function buildTrend(): Promise<string> {
+  const [rows, top] = await Promise.all([store.getTrend7(), store.getTopUsers(5).catch(() => [] as store.TopUser[])])
+  const pad = (v: number | string, n: number) => String(v).padStart(n)
+
+  const header = `Tgl  ${pad('Link', 6)}${pad('Cari', 6)}${pad('Start', 6)}${pad('Err', 6)}`
+  const table = rows
+    .map((r) => `${r.day.slice(5)}${pad(r.find, 6)}${pad(r.search, 6)}${pad(r.start, 6)}${pad(r.error, 6)}`)
+    .join('\n')
+
+  const sumFind = rows.reduce((a, r) => a + r.find, 0)
+  const sumSearch = rows.reduce((a, r) => a + r.search, 0)
+  const today = rows[rows.length - 1]
+  const yest = rows[rows.length - 2]
+  const a = today.find + today.search
+  const b = yest.find + yest.search
+  const delta = b === 0 ? (a > 0 ? '▲ naik' : '—') : `${a >= b ? '▲' : '▼'} ${Math.abs(Math.round(((a - b) / b) * 100))}%`
+
+  const topLines = top.length
+    ? top.map((u, i) => {
+        const who = escapeHtml(u.name || (u.username ? '@' + u.username : '') || 'Tanpa nama')
+        return `${i + 1}. ${who} · <code>${u.chatId}</code>\n   🔗 ${u.finds} · 🔎 ${u.searches}`
+      })
+    : ['<i>Belum ada data.</i>']
+
+  return (
+    `<b>📈 Tren 7 Hari</b>\n\n<pre>${header}\n${table}</pre>\n` +
+    `Total 7 hari: 🔗 <b>${sumFind}</b> · 🔎 <b>${sumSearch}</b>\n` +
+    `Hari ini vs kemarin: <b>${delta}</b>\n\n` +
+    `<b>🏆 Pengguna paling aktif</b>\n${topLines.join('\n')}\n\n🕒 ${nowWIB()}`
+  )
+}
+
+async function showUserInfo(chatId: number, raw: string) {
+  const id = Number(raw.trim())
+  if (!Number.isInteger(id) || id <= 0) {
+    await sendMessage(chatId, '⚠️ ID tidak valid. Kirim angka ID Telegram saja, contoh: <code>123456789</code>', {
+      reply_markup: await adminPanel(),
+    })
+    return
+  }
+  const u = await store.getUserInfo(id)
+  if (!u) {
+    await sendMessage(chatId, `🔍 Pengguna <code>${id}</code> tidak ditemukan.`, { reply_markup: await adminPanel() })
+    return
+  }
+
+  const name = [u.name, u.username ? '@' + u.username : ''].filter(Boolean).join(' · ') || '—'
+  const text = [
+    '<b>👤 Info Pengguna</b>',
+    `ID: <code>${u.chatId}</code>`,
+    `Nama: ${escapeHtml(name)}`,
+    `Pertama kali: ${fmtWIB(u.firstSeen)}`,
+    `Terakhir aktif: ${fmtWIB(u.lastSeen)} (${ago(u.lastSeen)})`,
+    `🔗 Cari preset: <b>${u.finds}</b> · 🔎 Pencarian: <b>${u.searches}</b> · ⭐ Favorit: <b>${u.favorites}</b>`,
+    `Sesi: ${u.sessionActive ? '🟢 aktif' : '⚪ tidak aktif'} · Status: ${u.blocked ? '⛔ diblokir' : '✅ normal'}`,
+  ].join('\n')
+
+  const btn = u.blocked
+    ? { text: '✅ Buka Blokir', callback_data: `adm:ublk:${id}` }
+    : { text: '🚫 Blokir', callback_data: `adm:blk:${id}` }
+  await sendMessage(chatId, text, { reply_markup: await adminPanel([[btn]]) })
+}
+
+async function sendAdminReply(chatId: number, userId: number, text: string) {
+  try {
+    await sendMessage(userId, `💬 <b>Balasan dari admin</b>\n\n${escapeHtml(text)}`, { reply_markup: MENU_INLINE })
+    await sendMessage(chatId, `✅ Balasan terkirim ke <code>${userId}</code>.`, { reply_markup: await adminPanel() })
+  } catch (e) {
+    await sendMessage(
+      chatId,
+      `⚠️ Balasan gagal terkirim: ${escapeHtml(e instanceof Error ? e.message : 'tidak diketahui')}`,
+      { reply_markup: await adminPanel() }
+    )
+  }
+}
+
+// ---------- fitur pengguna: favorit, riwayat, populer, saran ----------
+
+type View = { text: string; markup: Record<string, unknown> }
+
+// Ubah isi pesan yang sama; kalau gagal (atau tidak ada pesan), kirim pesan baru.
+async function showView(chatId: number, messageId: number | undefined, view: View) {
+  const edited =
+    messageId !== undefined &&
+    (await tgCall('editMessageText', {
+      chat_id: chatId,
+      message_id: messageId,
+      text: view.text,
+      parse_mode: 'HTML',
+      link_preview_options: { is_disabled: true },
+      reply_markup: view.markup,
+    }))
+  if (!edited) await sendMessage(chatId, view.text, { reply_markup: view.markup })
+}
+
+// Tombol bernomor, 5 per baris.
+function numberedRows(icon: string, items: { data: string }[]): Record<string, unknown>[][] {
+  const rows: Record<string, unknown>[][] = []
+  for (let i = 0; i < items.length; i += 5) {
+    rows.push(items.slice(i, i + 5).map((it, j) => ({ text: `${icon} ${i + j + 1}`, callback_data: it.data })))
+  }
+  return rows
+}
+
+async function renderFavorites(chatId: number): Promise<View> {
+  const { total, items } = await store.listFavorites(chatId, 10)
+  if (items.length === 0) {
+    return {
+      text: '⭐ <b>Favorit kosong</b>\nTekan ⭐ di bawah preset untuk menyimpannya di sini.',
+      markup: MENU_INLINE,
+    }
+  }
+  const lines = items.map((f, i) => `${i + 1}. ${escapeHtml(handle(f.author))}\n<code>${escapeHtml(f.url)}</code>`)
+  return {
+    text:
+      `⭐ <b>Favorit kamu</b> (${total})\n\n${lines.join('\n\n')}\n\n` +
+      `<i>Ketuk link untuk menyalin. Tombol 🗑 menghapus dari favorit.${total > items.length ? ` Menampilkan ${items.length} terbaru.` : ''}</i>`,
+    markup: {
+      inline_keyboard: [
+        ...numberedRows('🗑', items.map((f) => ({ data: `favdel:${f.id}` }))),
+        ...MENU_INLINE.inline_keyboard,
+      ],
+    },
+  }
+}
+
+async function handleFavorite(chatId: number, messageId: number | undefined, refId: string) {
+  const ref = await store.getRef(refId)
+  if (!ref) {
+    await sendMessage(chatId, '⚠️ Preset ini sudah terlalu lama untuk disimpan. Kirim ulang link videonya, lalu tekan ⭐ lagi.')
+    return
+  }
+  const r = await store.addFavorite(chatId, ref)
+  if (r === 'full') {
+    await sendMessage(chatId, '⚠️ Favorit penuh (maksimal 50). Hapus beberapa lewat menu ⭐ Favorit dulu.', {
+      reply_markup: MENU_INLINE,
+    })
+    return
+  }
+  if (r === 'added') await store.incr('fav_add').catch(() => undefined)
+  if (messageId !== undefined) {
+    await tgCall('editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: presetKeyboard(ref.url, { refId, faved: true }),
+    })
+  }
+}
+
+async function handleFavDel(chatId: number, messageId: number | undefined, id: string) {
+  await store.removeFavorite(chatId, id)
+  await showView(chatId, messageId, await renderFavorites(chatId))
+}
+
+async function renderHistory(chatId: number): Promise<View> {
+  const items = await store.listHistory(chatId, 10)
+  if (items.length === 0) {
+    return {
+      text: '🕘 <b>Riwayat kosong</b>\nVideo yang pernah kamu cari presetnya akan muncul di sini.',
+      markup: MENU_INLINE,
+    }
+  }
+  const lines = items.map(
+    (h, i) => `${i + 1}. ${escapeHtml(handle(h.author))} · ${h.presets} preset\n   <i>${ago(h.at)}</i>`
+  )
+  return {
+    text: `🕘 <b>Riwayat terakhir</b>\n\n${lines.join('\n\n')}\n\n<i>Tombol 🔁 mencari ulang presetnya.</i>`,
+    markup: {
+      inline_keyboard: [
+        ...numberedRows('🔁', items.map((h) => ({ data: `hist:${h.id}` }))),
+        ...MENU_INLINE.inline_keyboard,
+      ],
+    },
+  }
+}
+
+async function renderTrending(): Promise<View> {
+  const top = await store.getTrending()
+  if (top.q.length === 0 && top.v.length === 0) {
+    return {
+      text: '🔥 <b>Populer</b>\nBelum ada data. Coba cari preset dulu, nanti yang ramai muncul di sini.',
+      markup: MENU_INLINE,
+    }
+  }
+  const parts: string[] = ['🔥 <b>Populer minggu ini</b>']
+  const rows: Record<string, unknown>[][] = []
+  if (top.q.length > 0) {
+    parts.push(
+      '\n🔎 <b>Pencarian teratas</b>\n' + top.q.map((t, i) => `${i + 1}. ${escapeHtml(t.label)} · ${t.hits}×`).join('\n')
+    )
+    rows.push(...numberedRows('🔎', top.q.map((_, i) => ({ data: `pq:${i}` }))))
+  }
+  if (top.v.length > 0) {
+    parts.push(
+      '\n🎬 <b>Video teratas</b>\n' + top.v.map((t, i) => `${i + 1}. ${escapeHtml(t.label)} · ${t.hits}×`).join('\n')
+    )
+    rows.push(...numberedRows('🎬', top.v.map((_, i) => ({ data: `pv:${i}` }))))
+  }
+  parts.push('\n<i>Ketuk nomor di bawah untuk langsung membukanya.</i>')
+  return { text: parts.join('\n'), markup: { inline_keyboard: [...rows, ...MENU_INLINE.inline_keyboard] } }
+}
+
+async function handleTrendPick(base: string, chatId: number, kind: 'q' | 'v', idx: number) {
+  const top = await store.getTrending()
+  const item = (kind === 'q' ? top.q : top.v)[idx]
+  if (!item) {
+    await sendMessage(chatId, '⌛ Daftar populer sudah berubah. Buka lagi lewat menu 🔥 Populer.', { reply_markup: MENU_INLINE })
+    return
+  }
+  if (kind === 'q') await doSearch(base, chatId, item.term)
+  else if (item.url) await doFind(base, chatId, item.url)
+}
+
+// Saran dari pengguna: diteruskan ke semua admin (maks. 1 kali per menit per pengguna).
+async function submitFeedback(chatId: number, raw: string) {
+  const msg = raw.trim()
+  if (ADMIN_IDS.size === 0) {
+    await sendMessage(chatId, '⚠️ Fitur saran belum aktif.', { reply_markup: MENU_INLINE })
+    return
+  }
+  if (msg.length < 5) {
+    await sendMessage(chatId, '⚠️ Saran terlalu singkat. Ceritakan sedikit lebih detail ya.')
+    return
+  }
+  if (msg.length > 800) {
+    await sendMessage(chatId, '⚠️ Saran terlalu panjang (maksimal 800 karakter).')
+    return
+  }
+  if (!(await store.tryLock(`saran:${chatId}`, 60).catch(() => true))) {
+    await sendMessage(chatId, '⏳ Tunggu sebentar sebelum mengirim saran lagi.')
+    return
+  }
+
+  const u = await store.getUserInfo(chatId).catch(() => null)
+  const who = [u?.name, u?.username ? '@' + u.username : ''].filter(Boolean).join(' · ') || '—'
+  const card =
+    `💬 <b>Saran baru</b>\nDari: <code>${chatId}</code> · ${escapeHtml(who)}\n\n${escapeHtml(msg)}`
+  await Promise.all(
+    [...ADMIN_IDS].map((adminId) =>
+      sendMessage(adminId, card, {
+        reply_markup: { inline_keyboard: [[{ text: '✉️ Balas', callback_data: `adm:reply:${chatId}` }]] },
+      }).catch(() => undefined)
+    )
+  )
+  await store.incr('feedback').catch(() => undefined)
+  await sendMessage(chatId, '✅ Terima kasih! Saranmu sudah dikirim ke admin.', { reply_markup: MENU_INLINE })
 }
