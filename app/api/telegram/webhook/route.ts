@@ -107,6 +107,12 @@ const MENU_INLINE = {
 const LEGACY_ICONS = ['🔗', '🔎', '❓']
 
 const MAX_PRESETS = 6
+const LIST_PAGE = 5 // jumlah item per halaman di Favorit & Riwayat
+
+// Notifikasi singkat (toast) yang muncul di atas layar saat tombol ditekan.
+type Toast = { text: string; alert?: boolean }
+// Aksi yang jawabannya (toast) dikirim SETELAH selesai; selama itu Telegram menampilkan indikator loading di tombol.
+const TOAST_ACTIONS = /^(fav:|unfav:|favdel:|favclr:y|histdel:|histclr:y)/
 const PAGE_SIZE = 5 // jumlah hasil pencarian per halaman
 
 // ID Telegram admin, pisahkan dengan koma. Contoh: TELEGRAM_ADMIN_IDS=123456789,987654321
@@ -243,7 +249,13 @@ export async function POST(req: Request) {
   const cb = update.callback_query
   if (cb) {
     const cbChatId = cb.message?.chat.id
-    const ack = answerCallbackQuery(cb.id).catch(() => undefined)
+    const deferAck = typeof cb.data === 'string' && TOAST_ACTIONS.test(cb.data)
+    const ack = deferAck ? undefined : answerCallbackQuery(cb.id).catch(() => undefined)
+    let toast: Toast | undefined
+    // Apakah tombol "Laporkan" di pesan ini sudah ditekan (supaya tidak hilang saat tombol Favorit berubah)?
+    const cbReported = JSON.stringify(
+      (cb.message as unknown as { reply_markup?: unknown } | undefined)?.reply_markup ?? ''
+    ).includes('Sudah dilaporkan')
     if (cbChatId !== undefined) {
       const cbMessageId = (cb.message as unknown as { message_id?: number } | undefined)?.message_id
       try {
@@ -252,12 +264,19 @@ export async function POST(req: Request) {
           cbChatId > 0 ? store.touchUser(cbChatId, whoOf(cbFrom)) : undefined,
           allowed(cbChatId),
         ])
-        if (ok) await handleCallback(base, cbChatId, cb.data, cbMessageId)
+        if (ok) toast = (await handleCallback(base, cbChatId, cb.data, cbMessageId, cbReported)) || undefined
       } catch (e) {
         await handleError(cbChatId, e)
       }
     }
-    await ack
+    if (deferAck) {
+      await tgCall('answerCallbackQuery', {
+        callback_query_id: cb.id,
+        ...(toast ? { text: toast.text, show_alert: !!toast.alert } : {}),
+      })
+    } else {
+      await ack
+    }
     return NextResponse.json({ ok: true })
   }
 
@@ -300,7 +319,13 @@ export async function POST(req: Request) {
   return NextResponse.json({ ok: true })
 }
 
-async function handleCallback(base: string, chatId: number, data?: string, messageId?: number) {
+async function handleCallback(
+  base: string,
+  chatId: number,
+  data?: string,
+  messageId?: number,
+  reported = false
+): Promise<Toast | void> {
   if (data === 'noop') return
 
   if (data === 'session:start') {
@@ -347,8 +372,41 @@ async function handleCallback(base: string, chatId: number, data?: string, messa
     return
   }
 
-  if (data?.startsWith('fav:')) return handleFavorite(chatId, messageId, data.slice(4))
+  // Favorit
+  if (data?.startsWith('fav:')) return handleFavorite(chatId, messageId, data.slice(4), reported)
+  if (data?.startsWith('unfav:')) return handleUnfavorite(chatId, messageId, data.slice(6), reported)
+  if (data?.startsWith('favpg:')) {
+    await showView(chatId, messageId, await renderFavorites(chatId, Number(data.slice(6))))
+    return
+  }
   if (data?.startsWith('favdel:')) return handleFavDel(chatId, messageId, data.slice(7))
+  if (data === 'favclr') {
+    const { total } = await store.listFavorites(chatId, 1, 0)
+    await showView(
+      chatId,
+      messageId,
+      total > 0 ? confirmClear('favorit', total, 'favclr:y', 'favpg:0') : await renderFavorites(chatId)
+    )
+    return
+  }
+  if (data === 'favclr:y') return handleFavClear(chatId, messageId)
+
+  // Riwayat
+  if (data?.startsWith('hpg:')) {
+    await showView(chatId, messageId, await renderHistory(chatId, Number(data.slice(4))))
+    return
+  }
+  if (data?.startsWith('histdel:')) return handleHistDel(chatId, messageId, data.slice(8))
+  if (data === 'histclr') {
+    const { total } = await store.listHistory(chatId, 1, 0)
+    await showView(
+      chatId,
+      messageId,
+      total > 0 ? confirmClear('riwayat', total, 'histclr:y', 'hpg:0') : await renderHistory(chatId)
+    )
+    return
+  }
+  if (data === 'histclr:y') return handleHistClear(chatId, messageId)
 
   if (data?.startsWith('hist:')) {
     const videoUrl = await store.getHistoryVideo(chatId, data.slice(5))
@@ -378,8 +436,10 @@ async function handleMenuAction(chatId: number, data?: string) {
   } else if (data === 'menu:help') {
     await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
   } else if (data === 'menu:fav') {
+    sendChatAction(chatId, 'typing').catch(() => undefined)
     await showView(chatId, undefined, await renderFavorites(chatId))
   } else if (data === 'menu:hist') {
+    sendChatAction(chatId, 'typing').catch(() => undefined)
     await showView(chatId, undefined, await renderHistory(chatId))
   } else if (data === 'menu:trend') {
     await showView(chatId, undefined, await renderTrending())
@@ -722,6 +782,11 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
     shown.map((p) => store.saveRef({ url: p.url, videoUrl, author: p.author || video.author }))
   )
   refs.catch(() => undefined)
+  // Preset yang sudah ada di favorit pengguna langsung tampil dengan tombol "Hapus Favorit".
+  const favs: Promise<Set<string>> =
+    chatId > 0
+      ? store.favoriteUrls(chatId, shown.map((p) => p.url)).catch(() => new Set<string>())
+      : Promise.resolve(new Set<string>())
 
   const extra: Promise<unknown>[] = [
     store.incr(presets.length === 0 ? 'find_empty' : 'find_ok').catch(() => undefined),
@@ -733,7 +798,13 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
     extra.push(store.trackTrend('v', store.normalizeUrl(videoUrl), label, videoUrl).catch(() => undefined))
     if (chatId > 0) {
       extra.push(
-        store.addHistory(chatId, { videoUrl, author: video.author, presets: presets.length }).catch(() => undefined)
+        store
+          .addHistory(chatId, {
+            videoUrl,
+            author: video.author,
+            title: video.musicTitle || '',
+            presets: presets.length,
+          }).catch(() => undefined)
       )
     }
   }
@@ -753,10 +824,11 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
   }
 
   const refIds = await refs
+  const favSet = await favs
   let failed = 0
   for (let i = 0; i < shown.length; i++) {
     try {
-      await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl, counts[shown[i].url] ?? 0, refIds[i])
+      await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl, counts[shown[i].url] ?? 0, refIds[i], favSet.has(shown[i].url))
     } catch (e) {
       failed++
       console.error('[webhook] gagal kirim preset', i + 1, e)
@@ -782,7 +854,7 @@ function presetKeyboard(url: string, o: { refId: string; reported?: boolean; fav
   if (url.length <= 256) row.push({ text: 'Salin', copy_text: { text: url } })
   const row2: Btn[] = [
     o.faved
-      ? { text: '⭐ Tersimpan', callback_data: 'noop' }
+      ? { text: '🗑 Hapus Favorit', callback_data: `unfav:${o.refId}` }
       : { text: '⭐ Favorit', callback_data: `fav:${o.refId}` },
     o.reported
       ? { text: '✅ Sudah dilaporkan', callback_data: 'noop' }
@@ -799,7 +871,8 @@ async function sendPreset(
   videoAuthor: string,
   videoUrl: string,
   reports = 0,
-  refId?: string
+  refId?: string,
+  faved = false
 ) {
   const badges = [p.size, p.source === 'Dari pemilik video' ? p.source : undefined].filter(Boolean)
   const who = handle(p.author || videoAuthor) + (p.source === 'Dari komentar' ? ' · Dari komentar' : '')
@@ -814,7 +887,7 @@ async function sendPreset(
   ].join('\n')
 
   const id = refId ?? (await store.saveRef({ url: p.url, videoUrl, author: p.author || videoAuthor }))
-  await sendMessage(chatId, body, { reply_markup: presetKeyboard(p.url, { refId: id }) })
+  await sendMessage(chatId, body, { reply_markup: presetKeyboard(p.url, { refId: id, faved }) })
 }
 
 // ---------- /search ----------
@@ -935,12 +1008,13 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
   }
 
   // Ganti tombol jadi "Sudah dilaporkan"; kalau gagal, kirim ucapan terima kasih biasa.
+  const faved = (await store.favoriteUrls(chatId, [r.url]).catch(() => new Set<string>())).has(r.url)
   const edited =
     messageId !== undefined &&
     (await tgCall('editMessageReplyMarkup', {
       chat_id: chatId,
       message_id: messageId,
-      reply_markup: presetKeyboard(r.url, { refId, reported: true }),
+      reply_markup: presetKeyboard(r.url, { refId, reported: true, faved }),
     }))
   if (!edited) await sendMessage(chatId, '🚩 Terima kasih, laporan sudah diterima.')
 }
@@ -1501,84 +1575,188 @@ async function showView(chatId: number, messageId: number | undefined, view: Vie
 }
 
 // Tombol bernomor, 5 per baris.
-function numberedRows(icon: string, items: { data: string }[]): Record<string, unknown>[][] {
+function numberedRows(icon: string, items: { data: string }[], start = 0): Record<string, unknown>[][] {
   const rows: Record<string, unknown>[][] = []
   for (let i = 0; i < items.length; i += 5) {
-    rows.push(items.slice(i, i + 5).map((it, j) => ({ text: `${icon} ${i + j + 1}`, callback_data: it.data })))
+    rows.push(
+      items.slice(i, i + 5).map((it, j) => ({ text: `${icon} ${start + i + j + 1}`, callback_data: it.data }))
+    )
   }
   return rows
 }
 
-async function renderFavorites(chatId: number): Promise<View> {
-  const { total, items } = await store.listFavorites(chatId, 10)
-  if (items.length === 0) {
+// Baris navigasi halaman: ⬅️ Prev | 1/3 | Next ➡️
+function pageNav(prefix: string, cur: number, pages: number): Record<string, unknown>[][] {
+  if (pages <= 1) return []
+  const nav: Record<string, unknown>[] = []
+  if (cur > 0) nav.push({ text: '⬅️ Prev', callback_data: `${prefix}:${cur - 1}` })
+  nav.push({ text: `${cur + 1}/${pages}`, callback_data: 'noop' })
+  if (cur < pages - 1) nav.push({ text: 'Next ➡️', callback_data: `${prefix}:${cur + 1}` })
+  return [nav]
+}
+
+// Layar konfirmasi sebelum menghapus semua isi daftar.
+function confirmClear(label: string, total: number, yes: string, no: string): View {
+  return {
+    text: `⚠️ <b>Hapus semua ${label}?</b>\nAda <b>${total}</b> item. Tindakan ini tidak bisa dibatalkan.`,
+    markup: {
+      inline_keyboard: [
+        [
+          { text: '✅ Ya, hapus semua', callback_data: yes },
+          { text: '↩️ Batal', callback_data: no },
+        ],
+      ],
+    },
+  }
+}
+
+async function renderFavorites(chatId: number, page = 0): Promise<View> {
+  let cur = Number.isFinite(page) ? Math.max(0, Math.floor(page)) : 0
+  let res = await store.listFavorites(chatId, LIST_PAGE, cur * LIST_PAGE)
+  if (res.total > 0 && res.items.length === 0) {
+    // Halaman ini sudah kosong (mis. setelah menghapus): pindah ke halaman terakhir.
+    cur = Math.ceil(res.total / LIST_PAGE) - 1
+    res = await store.listFavorites(chatId, LIST_PAGE, cur * LIST_PAGE)
+  }
+  const { total, items } = res
+  if (total === 0) {
     return {
       text: '⭐ <b>Favorit kosong</b>\nTekan ⭐ di bawah preset untuk menyimpannya di sini.',
       markup: MENU_INLINE,
     }
   }
-  const lines = items.map((f, i) => `${i + 1}. ${escapeHtml(handle(f.author))}\n<code>${escapeHtml(f.url)}</code>`)
+  const pages = Math.ceil(total / LIST_PAGE)
+  const start = cur * LIST_PAGE
+  const lines = items.map(
+    (f, i) =>
+      `${start + i + 1}. ${escapeHtml(handle(f.author))} · <i>disimpan ${ago(f.at)}</i>\n<code>${escapeHtml(f.url)}</code>`
+  )
   return {
     text:
-      `⭐ <b>Favorit kamu</b> (${total})\n\n${lines.join('\n\n')}\n\n` +
-      `<i>Ketuk link untuk menyalin. Tombol 🗑 menghapus dari favorit.${total > items.length ? ` Menampilkan ${items.length} terbaru.` : ''}</i>`,
+      `⭐ <b>Favorit kamu</b> (${total})${pages > 1 ? ` · Hal ${cur + 1}/${pages}` : ''}\n\n${lines.join('\n\n')}\n\n` +
+      '<i>Ketuk link untuk menyalin. Tombol 🗑 menghapus satu favorit.</i>',
     markup: {
       inline_keyboard: [
-        ...numberedRows('🗑', items.map((f) => ({ data: `favdel:${f.id}` }))),
+        ...pageNav('favpg', cur, pages),
+        ...numberedRows('🗑', items.map((f) => ({ data: `favdel:${f.id}:${cur}` })), start),
+        [{ text: '🗑 Hapus Semua', callback_data: 'favclr' }],
         ...MENU_INLINE.inline_keyboard,
       ],
     },
   }
 }
 
-async function handleFavorite(chatId: number, messageId: number | undefined, refId: string) {
+// Tombol ⭐ di bawah preset: simpan ke favorit (tidak bisa dobel), tombol berubah jadi "Hapus Favorit".
+async function handleFavorite(
+  chatId: number,
+  messageId: number | undefined,
+  refId: string,
+  reported = false
+): Promise<Toast> {
   const ref = await store.getRef(refId)
   if (!ref) {
-    await sendMessage(chatId, '⚠️ Preset ini sudah terlalu lama untuk disimpan. Kirim ulang link videonya, lalu tekan ⭐ lagi.')
-    return
+    return { text: '⚠️ Preset ini sudah terlalu lama untuk disimpan. Kirim ulang link videonya, lalu tekan ⭐ lagi.', alert: true }
   }
   const r = await store.addFavorite(chatId, ref)
   if (r === 'full') {
-    await sendMessage(chatId, '⚠️ Favorit penuh (maksimal 50). Hapus beberapa lewat menu ⭐ Favorit dulu.', {
-      reply_markup: MENU_INLINE,
-    })
-    return
+    return { text: '⚠️ Favorit penuh (maksimal 50). Hapus beberapa lewat menu ⭐ Favorit dulu.', alert: true }
   }
   if (r === 'added') await store.incr('fav_add').catch(() => undefined)
   if (messageId !== undefined) {
     await tgCall('editMessageReplyMarkup', {
       chat_id: chatId,
       message_id: messageId,
-      reply_markup: presetKeyboard(ref.url, { refId, faved: true }),
+      reply_markup: presetKeyboard(ref.url, { refId, faved: true, reported }),
     })
   }
+  return { text: r === 'added' ? '⭐ Ditambahkan ke Favorit' : 'Preset ini sudah ada di Favorit' }
 }
 
-async function handleFavDel(chatId: number, messageId: number | undefined, id: string) {
+// Tombol "Hapus Favorit" di bawah preset.
+async function handleUnfavorite(
+  chatId: number,
+  messageId: number | undefined,
+  refId: string,
+  reported = false
+): Promise<Toast> {
+  const ref = await store.getRef(refId)
+  if (!ref) {
+    return { text: '⚠️ Pesan ini sudah terlalu lama. Hapus lewat menu ⭐ Favorit.', alert: true }
+  }
+  await store.removeFavorite(chatId, store.favIdOf(ref.url))
+  if (messageId !== undefined) {
+    await tgCall('editMessageReplyMarkup', {
+      chat_id: chatId,
+      message_id: messageId,
+      reply_markup: presetKeyboard(ref.url, { refId, faved: false, reported }),
+    })
+  }
+  return { text: '🗑 Dihapus dari Favorit' }
+}
+
+// Tombol 🗑 di halaman Favorit. Format data: "<id>:<halaman>"
+async function handleFavDel(chatId: number, messageId: number | undefined, arg: string): Promise<Toast> {
+  const [id, pg] = arg.split(':')
   await store.removeFavorite(chatId, id)
-  await showView(chatId, messageId, await renderFavorites(chatId))
+  await showView(chatId, messageId, await renderFavorites(chatId, Number(pg) || 0))
+  return { text: '🗑 Dihapus dari Favorit' }
 }
 
-async function renderHistory(chatId: number): Promise<View> {
-  const items = await store.listHistory(chatId, 10)
-  if (items.length === 0) {
+async function handleFavClear(chatId: number, messageId: number | undefined): Promise<Toast> {
+  await store.clearFavorites(chatId)
+  await showView(chatId, messageId, await renderFavorites(chatId))
+  return { text: '🗑 Semua favorit dihapus' }
+}
+
+async function renderHistory(chatId: number, page = 0): Promise<View> {
+  let cur = Number.isFinite(page) ? Math.max(0, Math.floor(page)) : 0
+  let res = await store.listHistory(chatId, LIST_PAGE, cur * LIST_PAGE)
+  if (res.total > 0 && res.items.length === 0) {
+    cur = Math.ceil(res.total / LIST_PAGE) - 1
+    res = await store.listHistory(chatId, LIST_PAGE, cur * LIST_PAGE)
+  }
+  const { total, items } = res
+  if (total === 0) {
     return {
       text: '🕘 <b>Riwayat kosong</b>\nVideo yang pernah kamu cari presetnya akan muncul di sini.',
       markup: MENU_INLINE,
     }
   }
+  const pages = Math.ceil(total / LIST_PAGE)
+  const start = cur * LIST_PAGE
   const lines = items.map(
-    (h, i) => `${i + 1}. ${escapeHtml(handle(h.author))} · ${h.presets} preset\n   <i>${ago(h.at)}</i>`
+    (h, i) =>
+      `${start + i + 1}. ${escapeHtml(handle(h.author))}${h.title ? ' · ' + escapeHtml(h.title.slice(0, 50)) : ''}\n` +
+      `   ${h.presets} preset · <i>${ago(h.at)}</i>`
   )
   return {
-    text: `🕘 <b>Riwayat terakhir</b>\n\n${lines.join('\n\n')}\n\n<i>Tombol 🔁 mencari ulang presetnya.</i>`,
+    text:
+      `🕘 <b>Riwayat terakhir</b> (${total})${pages > 1 ? ` · Hal ${cur + 1}/${pages}` : ''}\n\n${lines.join('\n\n')}\n\n` +
+      '<i>🔁 mencari ulang presetnya · 🗑 menghapus dari riwayat.</i>',
     markup: {
       inline_keyboard: [
-        ...numberedRows('🔁', items.map((h) => ({ data: `hist:${h.id}` }))),
+        ...pageNav('hpg', cur, pages),
+        ...numberedRows('🔁', items.map((h) => ({ data: `hist:${h.id}` })), start),
+        ...numberedRows('🗑', items.map((h) => ({ data: `histdel:${h.id}:${cur}` })), start),
+        [{ text: '🗑 Hapus Semua Riwayat', callback_data: 'histclr' }],
         ...MENU_INLINE.inline_keyboard,
       ],
     },
   }
+}
+
+// Tombol 🗑 di halaman Riwayat. Format data: "<id>:<halaman>"
+async function handleHistDel(chatId: number, messageId: number | undefined, arg: string): Promise<Toast> {
+  const [id, pg] = arg.split(':')
+  await store.removeHistory(chatId, id)
+  await showView(chatId, messageId, await renderHistory(chatId, Number(pg) || 0))
+  return { text: '🗑 Dihapus dari Riwayat' }
+}
+
+async function handleHistClear(chatId: number, messageId: number | undefined): Promise<Toast> {
+  await store.clearHistory(chatId)
+  await showView(chatId, messageId, await renderHistory(chatId))
+  return { text: '🗑 Seluruh riwayat dihapus' }
 }
 
 async function renderTrending(): Promise<View> {
