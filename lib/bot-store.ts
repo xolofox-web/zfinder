@@ -25,7 +25,7 @@ const CACHE_EMPTY_SEC = 10 * 60 // cache hasil kosong: 10 menit (pembuat video b
 const QUERY_CACHE_SEC = 15 * 60 // cache hasil pencarian: 15 menit
 const H = 3600_000
 const PAGE = 1000 // batas baris per permintaan di Supabase (PostgREST)
-const COUNTERS = ['find', 'find_ok', 'find_empty', 'search', 'start', 'report', 'error', 'cache_hit'] as const
+const COUNTERS = ['find', 'find_ok', 'find_empty', 'search', 'start', 'report', 'error', 'cache_hit', 'dead_auto', 'fav_add', 'feedback'] as const
 
 // ======================================================================
 // Klien Supabase & helper
@@ -119,9 +119,26 @@ async function kvSet(key: string, value: unknown, sec: number) {
 // Pengguna
 // ======================================================================
 
-export async function touchUser(chatId: number) {
-  const { error } = await db().from('bot_users').upsert({ chat_id: chatId, last_seen: iso(Date.now()) }, { onConflict: 'chat_id' })
+export type Who = { username?: string; name?: string }
+
+export async function touchUser(chatId: number, who?: Who) {
+  const base = { chat_id: chatId, last_seen: iso(Date.now()) }
+  const row: Record<string, unknown> = { ...base }
+  if (who?.username !== undefined) row.username = who.username.slice(0, 64)
+  if (who?.name !== undefined) row.first_name = who.name.slice(0, 64)
+
+  let { error } = await db().from('bot_users').upsert(row, { onConflict: 'chat_id' })
+  // Kolom baru belum ada (skema SQL belum dijalankan ulang)? Simpan data dasarnya saja.
+  if (error && Object.keys(row).length > 2) {
+    ;({ error } = await db().from('bot_users').upsert(base, { onConflict: 'chat_id' }))
+  }
   fail(error, 'touchUser')
+}
+
+// Tambah hitungan aktivitas satu pengguna (untuk "Info Pengguna").
+export async function userHit(chatId: number, kind: 'find' | 'search') {
+  const { error } = await db().rpc('bot_user_hit', { p_chat: chatId, p_kind: kind })
+  fail(error, 'userHit')
 }
 
 export async function removeUser(chatId: number) {
@@ -308,7 +325,7 @@ export async function shouldNotifyMaint(chatId: number): Promise<boolean> {
 // callback_data Telegram dibatasi 64 byte, jadi data preset disimpan di sini
 // dan tombol hanya membawa id pendek.
 
-type Ref = { url: string; videoUrl: string; author: string }
+export type Ref = { url: string; videoUrl: string; author: string }
 
 export async function saveRef(ref: Ref): Promise<string> {
   const id = Math.random().toString(36).slice(2, 10)
@@ -317,6 +334,10 @@ export async function saveRef(ref: Ref): Promise<string> {
 }
 
 const reportId = (url: string) => sha(url).slice(0, 10)
+
+export async function getRef(refId: string): Promise<Ref | null> {
+  return kvGet<Ref>(`ref:${refId}`)
+}
 
 export async function addReport(
   refId: string,
@@ -475,4 +496,377 @@ export async function markSent(body: string, userId: number) {
 export async function cleanup() {
   const { error } = await db().rpc('bot_cleanup')
   fail(error, 'cleanup')
+}
+
+
+// ======================================================================
+// Favorit
+// ======================================================================
+
+const FAV_MAX = 50
+const favId = (url: string) => sha(url).slice(0, 10)
+
+export type FavItem = { id: string; url: string; videoUrl: string; author: string }
+
+export async function addFavorite(chatId: number, ref: Ref): Promise<'added' | 'exists' | 'full'> {
+  const id = favId(ref.url)
+  const { data: found, error: e1 } = await db()
+    .from('bot_favorites')
+    .select('id')
+    .eq('chat_id', chatId)
+    .eq('id', id)
+    .maybeSingle()
+  fail(e1, 'addFavorite')
+  if (found) return 'exists'
+
+  const total = await countRows('bot_favorites', (q) => q.eq('chat_id', chatId))
+  if (total >= FAV_MAX) return 'full'
+
+  const { error } = await db().from('bot_favorites').upsert(
+    {
+      chat_id: chatId,
+      id,
+      url: ref.url,
+      video_url: ref.videoUrl ?? '',
+      author: ref.author ?? '',
+      created_at: iso(Date.now()),
+    },
+    { onConflict: 'chat_id,id', ignoreDuplicates: true }
+  )
+  fail(error, 'addFavorite')
+  return 'added'
+}
+
+export async function listFavorites(chatId: number, limit = 10): Promise<{ total: number; items: FavItem[] }> {
+  const [total, res] = await Promise.all([
+    countRows('bot_favorites', (q) => q.eq('chat_id', chatId)),
+    db()
+      .from('bot_favorites')
+      .select('id,url,video_url,author')
+      .eq('chat_id', chatId)
+      .order('created_at', { ascending: false })
+      .limit(limit),
+  ])
+  fail(res.error, 'listFavorites')
+  const items = (res.data ?? []).map((r: any) => ({
+    id: String(r.id),
+    url: String(r.url),
+    videoUrl: String(r.video_url ?? ''),
+    author: String(r.author ?? ''),
+  }))
+  return { total, items }
+}
+
+export async function removeFavorite(chatId: number, id: string) {
+  const { error } = await db().from('bot_favorites').delete().eq('chat_id', chatId).eq('id', id)
+  fail(error, 'removeFavorite')
+}
+
+// ======================================================================
+// Riwayat
+// ======================================================================
+
+const histId = (videoUrl: string) => sha(normalizeUrl(videoUrl)).slice(0, 10)
+
+export type HistItem = { id: string; videoUrl: string; author: string; presets: number; at: string }
+
+export async function addHistory(chatId: number, h: { videoUrl: string; author: string; presets: number }) {
+  const { error } = await db().from('bot_history').upsert(
+    {
+      chat_id: chatId,
+      id: histId(h.videoUrl),
+      video_url: h.videoUrl,
+      author: h.author ?? '',
+      presets: h.presets,
+      found_at: iso(Date.now()),
+    },
+    { onConflict: 'chat_id,id' }
+  )
+  fail(error, 'addHistory')
+}
+
+export async function listHistory(chatId: number, limit = 10): Promise<HistItem[]> {
+  const { data, error } = await db()
+    .from('bot_history')
+    .select('id,video_url,author,presets,found_at')
+    .eq('chat_id', chatId)
+    .order('found_at', { ascending: false })
+    .limit(limit)
+  fail(error, 'listHistory')
+  return (data ?? []).map((r: any) => ({
+    id: String(r.id),
+    videoUrl: String(r.video_url),
+    author: String(r.author ?? ''),
+    presets: Number(r.presets ?? 0),
+    at: String(r.found_at),
+  }))
+}
+
+export async function getHistoryVideo(chatId: number, id: string): Promise<string | null> {
+  const { data, error } = await db()
+    .from('bot_history')
+    .select('video_url')
+    .eq('chat_id', chatId)
+    .eq('id', id)
+    .maybeSingle()
+  fail(error, 'getHistoryVideo')
+  return data ? String(data.video_url) : null
+}
+
+// ======================================================================
+// Populer (pencarian & video yang paling sering dipakai 7 hari terakhir)
+// ======================================================================
+
+export type TrendItem = { term: string; label: string; url: string; hits: number }
+export type Trending = { q: TrendItem[]; v: TrendItem[] }
+
+export async function trackTrend(kind: 'q' | 'v', term: string, label: string, url = '') {
+  const { error } = await db().rpc('bot_trend_hit', {
+    p_day: dayKey(),
+    p_kind: kind,
+    p_term: term.slice(0, 200),
+    p_label: label.slice(0, 120),
+    p_url: url.slice(0, 500),
+  })
+  fail(error, 'trackTrend')
+}
+
+async function trendTop(kind: 'q' | 'v', limit: number): Promise<TrendItem[]> {
+  const { data, error } = await db().rpc('bot_trend_top', { p_since: dayKey(6), p_kind: kind, p_limit: limit })
+  fail(error, 'trendTop')
+  return ((data ?? []) as any[]).map((r) => ({
+    term: String(r.t_term),
+    label: String(r.t_label || r.t_term),
+    url: String(r.t_url ?? ''),
+    hits: Number(r.t_hits),
+  }))
+}
+
+// Di-cache 10 menit; tombol di pesan memakai nomor urut dari daftar yang sama.
+export async function getTrending(): Promise<Trending> {
+  const cached = await kvGet<Trending>('trend:top')
+  if (cached) return cached
+  const [q, v] = await Promise.all([trendTop('q', 5), trendTop('v', 5)])
+  const out = { q, v }
+  await kvSet('trend:top', out, 600)
+  return out
+}
+
+// ======================================================================
+// Admin: tren 7 hari, pengguna teraktif, info pengguna
+// ======================================================================
+
+export type DayRow = { day: string; find: number; search: number; start: number; error: number; report: number }
+
+export async function getTrend7(): Promise<DayRow[]> {
+  const days = Array.from({ length: 7 }, (_, i) => dayKey(6 - i)) // lama -> baru
+  const { data, error } = await db().from('bot_counters').select('day,name,value').in('day', days)
+  fail(error, 'getTrend7')
+  const rows: DayRow[] = days.map((day) => ({ day, find: 0, search: 0, start: 0, error: 0, report: 0 }))
+  for (const r of (data ?? []) as any[]) {
+    const row = rows.find((x) => x.day === r.day)
+    if (row && r.name in row) (row as any)[r.name] = Number(r.value)
+  }
+  return rows
+}
+
+export type TopUser = { chatId: number; username: string; name: string; finds: number; searches: number }
+
+export async function getTopUsers(limit = 5): Promise<TopUser[]> {
+  const { data, error } = await db()
+    .from('bot_users')
+    .select('chat_id,username,first_name,finds,searches')
+    .order('finds', { ascending: false })
+    .limit(30)
+  fail(error, 'getTopUsers')
+  return ((data ?? []) as any[])
+    .map((r) => ({
+      chatId: Number(r.chat_id),
+      username: String(r.username ?? ''),
+      name: String(r.first_name ?? ''),
+      finds: Number(r.finds ?? 0),
+      searches: Number(r.searches ?? 0),
+    }))
+    .filter((u) => u.finds + u.searches > 0)
+    .sort((a, b) => b.finds + b.searches - (a.finds + a.searches))
+    .slice(0, limit)
+}
+
+export type UserInfo = {
+  chatId: number
+  username: string
+  name: string
+  firstSeen: string
+  lastSeen: string
+  finds: number
+  searches: number
+  favorites: number
+  blocked: boolean
+  sessionActive: boolean
+}
+
+export async function getUserInfo(chatId: number): Promise<UserInfo | null> {
+  const { data, error } = await db().from('bot_users').select('*').eq('chat_id', chatId).maybeSingle()
+  fail(error, 'getUserInfo')
+  if (!data) return null
+
+  const [favorites, blocked, sess] = await Promise.all([
+    countRows('bot_favorites', (q) => q.eq('chat_id', chatId)).catch(() => 0),
+    isBlocked(chatId).catch(() => false),
+    db()
+      .from('bot_sessions')
+      .select('last_active')
+      .eq('chat_id', chatId)
+      .gt('last_active', iso(Date.now() - SESSION_TTL))
+      .maybeSingle(),
+  ])
+  const d = data as any
+  return {
+    chatId,
+    username: String(d.username ?? ''),
+    name: String(d.first_name ?? ''),
+    firstSeen: String(d.first_seen ?? d.last_seen),
+    lastSeen: String(d.last_seen),
+    finds: Number(d.finds ?? 0),
+    searches: Number(d.searches ?? 0),
+    favorites,
+    blocked,
+    sessionActive: !!sess.data,
+  }
+}
+
+// ======================================================================
+// Status link preset (hasil cek otomatis "masih hidup / sudah mati")
+// ======================================================================
+
+const linkKey = (url: string) => `alive:${sha(url).slice(0, 20)}`
+
+export async function getLinkStatuses(urls: string[]): Promise<Record<string, boolean>> {
+  if (urls.length === 0) return {}
+  const { data, error } = await db()
+    .from('bot_kv')
+    .select('key,value')
+    .in('key', urls.map(linkKey))
+    .gt('expires_at', iso(Date.now()))
+  fail(error, 'getLinkStatuses')
+  const byKey = new Map<string, boolean>(((data ?? []) as any[]).map((r) => [String(r.key), r.value === true]))
+  const out: Record<string, boolean> = {}
+  for (const u of urls) {
+    const v = byKey.get(linkKey(u))
+    if (v !== undefined) out[u] = v
+  }
+  return out
+}
+
+// Hidup dicatat 6 jam, mati 24 jam.
+export async function setLinkStatus(url: string, alive: boolean) {
+  await kvSet(linkKey(url), alive, alive ? 6 * 3600 : 24 * 3600)
+}
+
+// ======================================================================
+// Broadcast terjadwal / dengan foto & tombol
+// ======================================================================
+
+export type BroadcastPayload = { text: string; photo?: string; btnText?: string; btnUrl?: string }
+export type BroadcastStatus = 'pending' | 'running' | 'done' | 'cancelled'
+export type BroadcastRow = {
+  id: string
+  payload: BroadcastPayload
+  key: string
+  runAt: string
+  status: BroadcastStatus
+  createdBy: number
+  sent: number
+  failed: number
+}
+
+const toBroadcast = (r: any): BroadcastRow => ({
+  id: String(r.id),
+  payload: r.payload as BroadcastPayload,
+  key: String(r.key),
+  runAt: String(r.run_at),
+  status: r.status as BroadcastStatus,
+  createdBy: Number(r.created_by ?? 0),
+  sent: Number(r.sent ?? 0),
+  failed: Number(r.failed ?? 0),
+})
+
+export async function createBroadcast(
+  payload: BroadcastPayload,
+  runAt: number,
+  createdBy: number,
+  status: 'pending' | 'running'
+): Promise<string> {
+  const id = Math.random().toString(36).slice(2, 10)
+  const { error } = await db()
+    .from('bot_broadcasts')
+    .insert({
+      id,
+      payload,
+      key: `bc:${id}`,
+      run_at: iso(runAt),
+      status,
+      created_by: createdBy,
+      started_at: status === 'running' ? iso(Date.now()) : null,
+    })
+  fail(error, 'createBroadcast')
+  return id
+}
+
+export async function getBroadcast(id: string): Promise<BroadcastRow | null> {
+  const { data, error } = await db().from('bot_broadcasts').select('*').eq('id', id).maybeSingle()
+  fail(error, 'getBroadcast')
+  return data ? toBroadcast(data) : null
+}
+
+export async function updateBroadcast(id: string, patch: { status?: BroadcastStatus; sent?: number; failed?: number }) {
+  const { error } = await db().from('bot_broadcasts').update(patch).eq('id', id)
+  fail(error, 'updateBroadcast')
+}
+
+// Broadcast yang belum selesai (menunggu / sedang berjalan), urut waktu jalan.
+export async function listBroadcasts(limit = 10): Promise<BroadcastRow[]> {
+  const { data, error } = await db()
+    .from('bot_broadcasts')
+    .select('*')
+    .in('status', ['pending', 'running'])
+    .order('run_at', { ascending: true })
+    .limit(limit)
+  fail(error, 'listBroadcasts')
+  return ((data ?? []) as any[]).map(toBroadcast)
+}
+
+// Yang sudah waktunya jalan, atau "running" yang macet (proses sebelumnya terputus).
+export async function dueBroadcasts(): Promise<BroadcastRow[]> {
+  const now = Date.now()
+  const [pending, stale] = await Promise.all([
+    db().from('bot_broadcasts').select('*').eq('status', 'pending').lte('run_at', iso(now)).order('run_at').limit(5),
+    db().from('bot_broadcasts').select('*').eq('status', 'running').lt('started_at', iso(now - 180_000)).limit(5),
+  ])
+  fail(pending.error, 'dueBroadcasts')
+  fail(stale.error, 'dueBroadcasts')
+  return [...(pending.data ?? []), ...(stale.data ?? [])].map(toBroadcast)
+}
+
+// true kalau berhasil mengambil broadcast ini (hanya satu proses yang boleh menang).
+export async function claimBroadcast(id: string): Promise<boolean> {
+  const now = Date.now()
+  const { data, error } = await db().rpc('bot_broadcast_claim', {
+    p_id: id,
+    p_now: iso(now),
+    p_stale: iso(now - 180_000),
+  })
+  fail(error, 'claimBroadcast')
+  return Array.isArray(data) ? data.length > 0 : !!data
+}
+
+export async function cancelBroadcast(id: string): Promise<boolean> {
+  const { data, error } = await db()
+    .from('bot_broadcasts')
+    .update({ status: 'cancelled' })
+    .eq('id', id)
+    .eq('status', 'pending')
+    .select('id')
+  fail(error, 'cancelBroadcast')
+  return (data ?? []).length > 0
 }
