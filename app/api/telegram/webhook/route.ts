@@ -170,8 +170,10 @@ async function stopSession(chatId: number) {
 }
 
 // Mengembalikan true kalau sesi aktif, sekaligus memperpanjang masa aktifnya.
-async function touchSession(chatId: number): Promise<boolean> {
-  return store.sessionTouch(chatId)
+// `pre` = hasil yang sudah dimulai lebih awal (bersamaan dengan pemeriksaan blokir/perawatan),
+// jadi tidak perlu menunggu satu putaran database lagi.
+async function touchSession(chatId: number, pre?: Promise<boolean>): Promise<boolean> {
+  return pre ?? store.sessionTouch(chatId)
 }
 
 // Bot "mati": hanya memberi tahu satu kali, setelah itu diam sampai Start ditekan.
@@ -249,6 +251,9 @@ export async function POST(req: Request) {
   const cb = update.callback_query
   if (cb) {
     const cbChatId = cb.message?.chat.id
+    // Cek sesi dimulai sekarang, berbarengan dengan pemeriksaan blokir/perawatan.
+    const cbSession = cbChatId !== undefined ? store.sessionTouch(cbChatId) : undefined
+    cbSession?.catch(() => undefined) // cegah "unhandled rejection" kalau hasilnya tidak terpakai
     const deferAck = typeof cb.data === 'string' && TOAST_ACTIONS.test(cb.data)
     const ack = deferAck ? undefined : answerCallbackQuery(cb.id).catch(() => undefined)
     let toast: Toast | undefined
@@ -264,7 +269,7 @@ export async function POST(req: Request) {
           cbChatId > 0 ? store.touchUser(cbChatId, whoOf(cbFrom)) : undefined,
           allowed(cbChatId),
         ])
-        if (ok) toast = (await handleCallback(base, cbChatId, cb.data, cbMessageId, cbReported)) || undefined
+        if (ok) toast = (await handleCallback(base, cbChatId, cb.data, cbMessageId, cbReported, cbSession)) || undefined
       } catch (e) {
         await handleError(cbChatId, e)
       }
@@ -304,13 +309,15 @@ export async function POST(req: Request) {
 
   // Diproses sebelum respons dikirim: di serverless, proses yang dibiarkan jalan
   // setelah respons bisa dimatikan di tengah jalan.
+  const msgSession = store.sessionTouch(chatId)
+  msgSession.catch(() => undefined) // cegah "unhandled rejection" kalau hasilnya tidak terpakai
   try {
     const [, ok] = await Promise.all([
       isPrivate ? store.touchUser(chatId, whoOf(raw?.from)).catch(() => undefined) : undefined,
       allowed(chatId, isPrivate),
     ])
     if (ok) {
-      await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text)
+      await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text, msgSession)
     }
   } catch (e) {
     await handleError(chatId, e)
@@ -324,7 +331,8 @@ async function handleCallback(
   chatId: number,
   data?: string,
   messageId?: number,
-  reported = false
+  reported = false,
+  sessionP?: Promise<boolean>
 ): Promise<Toast | void> {
   if (data === 'noop') return
 
@@ -357,13 +365,13 @@ async function handleCallback(
   }
 
   // Tombol lain: hanya jalan kalau sesi masih aktif
-  if (!(await touchSession(chatId))) {
+  if (!(await touchSession(chatId, sessionP))) {
     await notifyInactive(chatId)
     return
   }
 
   if (data?.startsWith('page:')) {
-    await handleSearchPage(chatId, messageId, Number(data.slice(5)))
+    await handleSearchPage(chatId, messageId, data.slice(5))
     return
   }
 
@@ -451,7 +459,8 @@ async function handleMessage(
   chatId: number,
   text: string,
   isPrivate: boolean,
-  replyText?: string
+  replyText?: string,
+  sessionP?: Promise<boolean>
 ) {
   const [first, ...rest] = text.split(/\s+/)
   const cmd = first.startsWith('/') ? first.split('@')[0].toLowerCase() : ''
@@ -513,7 +522,7 @@ async function handleMessage(
   }
 
   // Gerbang sesi: selain Start, semua diabaikan kalau sesi tidak aktif.
-  if (!(await touchSession(chatId))) {
+  if (!(await touchSession(chatId, sessionP))) {
     // di grup, pesan biasa tidak perlu dijawab
     if (!isPrivate && !cmd) return
     await notifyInactive(chatId)
@@ -605,20 +614,30 @@ async function handleMessage(
 
 // Panggil Telegram Bot API langsung (untuk sendVideo / sendPhoto).
 // Token memakai env TELEGRAM_BOT_TOKEN — samakan dengan yang dipakai lib/telegram.
-async function tgCall(method: string, payload: Record<string, unknown>): Promise<boolean> {
+// 'unknown' = permintaan kena timeout: Telegram bisa saja tetap mengirimnya,
+// jadi jangan coba cara lain (mencegah pesan dobel).
+type SendState = 'ok' | 'fail' | 'unknown'
+
+async function tgSend(method: string, payload: Record<string, unknown>, timeoutMs = 15_000): Promise<SendState> {
   const token = process.env.TELEGRAM_BOT_TOKEN
-  if (!token) return false
+  if (!token) return 'fail'
   try {
     const res = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(timeoutMs),
     })
     const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
-    return !!json?.ok
-  } catch {
-    return false
+    return json?.ok ? 'ok' : 'fail'
+  } catch (e) {
+    return e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') ? 'unknown' : 'fail'
   }
+}
+
+// Versi sederhana (edit pesan, jawab tombol, dll). Tidak lagi bisa menggantung tanpa batas waktu.
+async function tgCall(method: string, payload: Record<string, unknown>): Promise<boolean> {
+  return (await tgSend(method, payload)) !== 'fail'
 }
 
 // Cadangan kalau Telegram gagal mengambil URL video sendiri (mis. butuh Referer):
@@ -691,27 +710,23 @@ async function sendVideoInfo(
   const coverUrl = pickUrl(video, ['cover', 'coverUrl', 'thumbnail', 'thumb', 'image', 'originCover'])
 
   if (mediaUrl) {
-    const ok = await tgCall('sendVideo', {
-      chat_id: chatId,
-      video: mediaUrl,
-      caption,
-      parse_mode: 'HTML',
-      supports_streaming: true,
-      reply_markup,
-    })
-    if (ok) return
+    // Dibatasi 8 detik. Kalau timeout, Telegram mungkin tetap mengirimnya -> jangan unduh/unggah ulang.
+    const r = await tgSend(
+      'sendVideo',
+      { chat_id: chatId, video: mediaUrl, caption, parse_mode: 'HTML', supports_streaming: true, reply_markup },
+      8_000
+    )
+    if (r !== 'fail') return
     if (await tgUploadVideo(chatId, mediaUrl, caption, reply_markup)) return
   }
 
   if (coverUrl) {
-    const ok = await tgCall('sendPhoto', {
-      chat_id: chatId,
-      photo: coverUrl,
-      caption,
-      parse_mode: 'HTML',
-      reply_markup,
-    })
-    if (ok) return
+    const r = await tgSend(
+      'sendPhoto',
+      { chat_id: chatId, photo: coverUrl, caption, parse_mode: 'HTML', reply_markup },
+      8_000
+    )
+    if (r !== 'fail') return
   }
 
   await sendMessage(chatId, caption, { reply_markup })
@@ -722,93 +737,118 @@ async function sendVideoInfo(
 // Tipe hasil findPresets (dipakai supaya hasil cache bertipe sama).
 type Found = Awaited<ReturnType<typeof findPresets>>
 
+// Pengecekan link preset ditunggu paling lama segini. Lewat dari itu semua link dianggap hidup,
+// supaya hasil tidak tertahan oleh satu link yang lambat.
+const HEALTH_BUDGET_MS = 3_000
+
+function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
+  return new Promise<T>((resolve) => {
+    const t = setTimeout(() => resolve(fallback), ms)
+    p.then(
+      (v) => {
+        clearTimeout(t)
+        resolve(v)
+      },
+      () => {
+        clearTimeout(t)
+        resolve(fallback)
+      }
+    )
+  })
+}
+
 // Kunci per pengguna+link: mencegah hasil ganda kalau link dikirim berulang kali
 // atau Telegram mengirim ulang update yang sama saat proses masih berjalan.
 async function doFind(base: string, chatId: number, videoUrl: string) {
   const key = `find:${chatId}:${store.normalizeUrl(videoUrl)}`.slice(0, 200)
-  const got = await store.tryLock(key, 60).catch(() => true) // kalau DB bermasalah, tetap lanjut
+  // Kunci dan cache dicek bersamaan: satu putaran ke database, bukan dua.
+  const [got, cached] = await Promise.all([
+    store.tryLock(key, 60).catch(() => true), // kalau DB bermasalah, tetap lanjut
+    store.getFindCache(videoUrl).catch(() => null),
+  ])
   if (!got) {
     await sendMessage(chatId, '⏳ Link ini sedang diproses, tunggu sebentar ya.')
     return
   }
   try {
-    await runFind(base, chatId, videoUrl)
+    await runFind(base, chatId, videoUrl, cached as unknown as Found | null)
   } finally {
     await store.unlock(key).catch(() => undefined)
   }
 }
 
-async function runFind(base: string, chatId: number, videoUrl: string) {
-  // Hal yang tidak saling bergantung dijalankan bersamaan, bukan satu per satu.
-  const [, , cached] = await Promise.all([
+async function runFind(base: string, chatId: number, videoUrl: string, cached: Found | null) {
+  // Statistik & indikator "mengetik" tidak ditunggu: jalan di belakang, baru ditunggu di akhir.
+  const side: Promise<unknown>[] = [
     sendChatAction(chatId, 'typing').catch(() => undefined),
     store.incr('find').catch(() => undefined),
-    store.getFindCache(videoUrl).catch(() => null),
-    chatId > 0 ? store.userHit(chatId, 'find').catch(() => undefined) : undefined,
-  ])
+  ]
+  if (chatId > 0) side.push(store.userHit(chatId, 'find').catch(() => undefined))
 
   // Pakai cache dulu supaya link yang sama tidak diambil ulang dari API.
-  let found = cached as unknown as Found | null
-  let bg: Promise<unknown>
+  let found = cached
   if (found) {
-    bg = store.incr('cache_hit').catch(() => undefined)
+    side.push(store.incr('cache_hit').catch(() => undefined))
   } else {
     found = await withRetry(() => findPresets(base, videoUrl))
-    bg = store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined)
+    side.push(store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined))
   }
   const { video, presets: all } = found
 
-  // Preset yang sudah banyak dilaporkan mati disembunyikan.
-  const counts = await store
-    .reportCounts(all.map((p) => p.url))
-    .catch(() => ({}) as Record<string, number>)
-  const visible = all.filter((p) => (counts[p.url] ?? 0) < store.REPORT_HIDE)
-
-  // Cek otomatis link preset (hidup / mati) selagi video dikirim, jadi tidak menambah waktu tunggu.
-  const health = filterAlive(visible).catch(() => ({ alive: visible, dead: [] as typeof visible, newlyDead: 0 }))
-
+  // 1) Info video langsung dikirim, tanpa menunggu pengecekan preset.
   const lines = [
     `🎬 <b>${escapeHtml(handle(video.author))}</b>`,
     `👁 ${fmtNum(video.views)} · ❤️ ${fmtNum(video.likes)} · 💬 ${fmtNum(video.comments)}`,
   ]
   if (video.musicTitle) lines.push(`🎵 ${escapeHtml(video.musicTitle)}`)
-  await sendVideoInfo(chatId, lines.join('\n'), videoUrl, video as unknown as Record<string, unknown>)
+  const videoSent = sendVideoInfo(chatId, lines.join('\n'), videoUrl, video as unknown as Record<string, unknown>).catch(
+    (e) => console.error('[webhook] gagal kirim info video', e)
+  )
 
-  const { alive: presets, dead, newlyDead } = await health
+  // 2) Selagi video terkirim: ambil jumlah laporan dan cek link preset (bersamaan, dengan batas waktu).
+  const [counts, hl] = await Promise.all([
+    store.reportCounts(all.map((p) => p.url)).catch(() => ({}) as Record<string, number>),
+    withTimeout(filterAlive(all), HEALTH_BUDGET_MS, { alive: all, dead: [] as typeof all, newlyDead: 0 }),
+  ])
+  const hidden = (url: string) => (counts[url] ?? 0) >= store.REPORT_HIDE
+  const visible = all.filter((p) => !hidden(p.url))
+  const aliveUrls = new Set(hl.alive.map((p) => p.url))
+  const presets = visible.filter((p) => aliveUrls.has(p.url))
+  const dead = hl.dead.filter((p) => !hidden(p.url))
   const shown = presets.slice(0, MAX_PRESETS)
 
-  // Siapkan referensi tombol (Favorit / Laporkan) selagi pesan lain dikirim.
-  const refs = Promise.all(
-    shown.map((p) => store.saveRef({ url: p.url, videoUrl, author: p.author || video.author }))
+  // 3) Tombol Favorit / Laporkan disiapkan selagi video masih terkirim.
+  //    Kalau satu referensi gagal disimpan, presetnya tetap tampil (tanpa tombol itu).
+  const refsP = Promise.all(
+    shown.map((p) => store.saveRef({ url: p.url, videoUrl, author: p.author || video.author }).catch(() => undefined))
   )
-  refs.catch(() => undefined)
-  // Preset yang sudah ada di favorit pengguna langsung tampil dengan tombol "Hapus Favorit".
-  const favs: Promise<Set<string>> =
+  const favsP: Promise<Set<string>> =
     chatId > 0
       ? store.favoriteUrls(chatId, shown.map((p) => p.url)).catch(() => new Set<string>())
       : Promise.resolve(new Set<string>())
 
-  const extra: Promise<unknown>[] = [
-    store.incr(presets.length === 0 ? 'find_empty' : 'find_ok').catch(() => undefined),
-  ]
-  if (newlyDead > 0) extra.push(store.incr('dead_auto').catch(() => undefined))
+  side.push(store.incr(presets.length === 0 ? 'find_empty' : 'find_ok').catch(() => undefined))
+  if (hl.newlyDead > 0) side.push(store.incr('dead_auto').catch(() => undefined))
   if (presets.length > 0) {
     // Riwayat pengguna + data "Populer"
     const label = `${handle(video.author)}${video.musicTitle ? ' · ' + video.musicTitle : ''}`.slice(0, 80)
-    extra.push(store.trackTrend('v', store.normalizeUrl(videoUrl), label, videoUrl).catch(() => undefined))
+    side.push(store.trackTrend('v', store.normalizeUrl(videoUrl), label, videoUrl).catch(() => undefined))
     if (chatId > 0) {
-      extra.push(
+      side.push(
         store
           .addHistory(chatId, {
             videoUrl,
             author: video.author,
             title: video.musicTitle || '',
             presets: presets.length,
-          }).catch(() => undefined)
+          })
+          .catch(() => undefined)
       )
     }
   }
-  const statsDone = Promise.all(extra)
+
+  // 4) Urutan tetap: video dulu, baru preset 1..N (berurutan, jadi tidak pernah tertukar).
+  await videoSent
 
   if (presets.length === 0) {
     await sendMessage(
@@ -819,12 +859,11 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
           ? '⚠️ Semua preset untuk video ini sudah dilaporkan mati oleh pengguna lain.'
           : '⚠️ Semua preset untuk video ini sudah tidak aktif (linknya mati).'
     )
-    await Promise.all([bg, statsDone])
+    await Promise.all(side)
     return
   }
 
-  const refIds = await refs
-  const favSet = await favs
+  const [refIds, favSet] = await Promise.all([refsP, favsP])
   let failed = 0
   for (let i = 0; i < shown.length; i++) {
     try {
@@ -834,31 +873,35 @@ async function runFind(base: string, chatId: number, videoUrl: string) {
       console.error('[webhook] gagal kirim preset', i + 1, e)
     }
   }
-  if (failed > 0) {
-    await sendMessage(chatId, `⚠️ ${failed} preset gagal terkirim. Kirim ulang link videonya untuk mencoba lagi.`).catch(() => undefined)
-  }
+
+  // Catatan penutup digabung jadi satu pesan (sebelumnya bisa sampai tiga pesan terpisah).
+  const notes: string[] = []
+  if (failed > 0) notes.push(`⚠️ ${failed} preset gagal terkirim. Kirim ulang link videonya untuk mencoba lagi.`)
   if (presets.length > shown.length) {
-    await sendMessage(chatId, `… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
+    notes.push(`… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
   }
-  if (dead.length > 0) {
-    await sendMessage(chatId, `🧹 <i>${dead.length} preset yang linknya sudah mati disembunyikan otomatis.</i>`).catch(() => undefined)
-  }
-  await Promise.all([bg, statsDone])
+  if (dead.length > 0) notes.push(`🧹 <i>${dead.length} preset yang linknya sudah mati disembunyikan otomatis.</i>`)
+  if (notes.length > 0) await sendMessage(chatId, notes.join('\n\n')).catch(() => undefined)
+
+  await Promise.all(side)
 }
 
 type Btn = Record<string, unknown>
 
 // Keyboard di bawah tiap preset: Buka, Salin, Favorit, dan Laporkan.
-function presetKeyboard(url: string, o: { refId: string; reported?: boolean; faved?: boolean }) {
+function presetKeyboard(url: string, o: { refId?: string; reported?: boolean; faved?: boolean }) {
   const row: Btn[] = [{ text: 'Buka preset', url }]
   if (url.length <= 256) row.push({ text: 'Salin', copy_text: { text: url } })
+  // Tanpa refId (gagal disimpan), cukup tombol Buka/Salin.
+  if (!o.refId) return { inline_keyboard: [row] }
+  const refId = o.refId
   const row2: Btn[] = [
     o.faved
-      ? { text: '🗑 Hapus Favorit', callback_data: `unfav:${o.refId}` }
-      : { text: '⭐ Favorit', callback_data: `fav:${o.refId}` },
+      ? { text: '🗑 Hapus Favorit', callback_data: `unfav:${refId}` }
+      : { text: '⭐ Favorit', callback_data: `fav:${refId}` },
     o.reported
       ? { text: '✅ Sudah dilaporkan', callback_data: 'noop' }
-      : { text: '🚩 Laporkan', callback_data: `rp:${o.refId}` },
+      : { text: '🚩 Laporkan', callback_data: `rp:${refId}` },
   ]
   return { inline_keyboard: [row, row2] }
 }
@@ -886,13 +929,15 @@ async function sendPreset(
       : []),
   ].join('\n')
 
-  const id = refId ?? (await store.saveRef({ url: p.url, videoUrl, author: p.author || videoAuthor }))
+  const id = refId ?? (await store.saveRef({ url: p.url, videoUrl, author: p.author || videoAuthor }).catch(() => undefined))
   await sendMessage(chatId, body, { reply_markup: presetKeyboard(p.url, { refId: id, faved }) })
 }
 
 // ---------- /search ----------
 
-function renderSearchPage(query: string, items: SearchItem[], page: number) {
+// sid = id pencarian. Tombol Prev/Next membawa sid, jadi pesan lama tidak salah menampilkan
+// hasil dari pencarian yang lebih baru.
+function renderSearchPage(query: string, items: SearchItem[], page: number, sid: string) {
   const pages = Math.max(1, Math.ceil(items.length / PAGE_SIZE))
   const cur = Math.min(Math.max(Number.isFinite(page) ? page : 0, 0), pages - 1)
   const start = cur * PAGE_SIZE
@@ -908,64 +953,73 @@ function renderSearchPage(query: string, items: SearchItem[], page: number) {
     '<i>Salin link video yang kamu mau, lalu kirim ke sini untuk mengambil preset-nya.</i>'
 
   const nav: Btn[] = []
-  if (cur > 0) nav.push({ text: '⬅️ Prev', callback_data: `page:${cur - 1}` })
+  if (cur > 0) nav.push({ text: '⬅️ Prev', callback_data: `page:${sid}:${cur - 1}` })
   if (pages > 1) nav.push({ text: `${cur + 1}/${pages}`, callback_data: 'noop' })
-  if (cur < pages - 1) nav.push({ text: 'Next ➡️', callback_data: `page:${cur + 1}` })
+  if (cur < pages - 1) nav.push({ text: 'Next ➡️', callback_data: `page:${sid}:${cur + 1}` })
 
   return { text, markup: { inline_keyboard: [...(nav.length ? [nav] : []), ...MENU_INLINE.inline_keyboard] } }
 }
 
 async function doSearch(base: string, chatId: number, query: string) {
   const key = `search:${chatId}:${query.trim().toLowerCase()}`.slice(0, 200)
-  const got = await store.tryLock(key, 30).catch(() => true)
+  // Kunci dan cache dicek bersamaan: satu putaran ke database, bukan dua.
+  const [got, cached] = await Promise.all([
+    store.tryLock(key, 30).catch(() => true),
+    store.getQueryCache(query).catch(() => null),
+  ])
   if (!got) return // permintaan yang sama sedang diproses; jangan kirim hasil ganda
   try {
-    await runSearch(base, chatId, query)
+    await runSearch(base, chatId, query, cached)
   } finally {
     await store.unlock(key).catch(() => undefined)
   }
 }
 
-async function runSearch(base: string, chatId: number, query: string) {
-  const [, , cached] = await Promise.all([
+async function runSearch(base: string, chatId: number, query: string, cached: SearchItem[] | null) {
+  // Statistik & indikator "mengetik" tidak ditunggu: jalan di belakang, baru ditunggu di akhir.
+  const side: Promise<unknown>[] = [
     sendChatAction(chatId, 'typing').catch(() => undefined),
     store.incr('search').catch(() => undefined),
-    store.getQueryCache(query).catch(() => null),
-    chatId > 0 ? store.userHit(chatId, 'search').catch(() => undefined) : undefined,
-  ])
+  ]
+  if (chatId > 0) side.push(store.userHit(chatId, 'search').catch(() => undefined))
 
   // Pakai cache dulu (15 menit) supaya pencarian yang sama tidak diulang ke API.
-  let items: SearchItem[] | null = cached
-  let bg: Promise<unknown>
+  let items = cached
   if (items) {
-    bg = store.incr('cache_hit').catch(() => undefined)
+    side.push(store.incr('cache_hit').catch(() => undefined))
   } else {
     items = await withRetry(() => searchVideos(base, query))
-    bg = items.length > 0 ? store.setQueryCache(query, items).catch(() => undefined) : Promise.resolve()
+    if (items.length > 0) side.push(store.setQueryCache(query, items).catch(() => undefined))
   }
 
   if (items.length === 0) {
     await sendMessage(chatId, `🔍 Tidak ada hasil untuk "<b>${escapeHtml(query)}</b>".`, {
       reply_markup: MENU_INLINE,
     })
-    await bg
+    await Promise.all(side)
     return
   }
 
-  // Simpan hasil (untuk tombol Prev/Next) sambil mengirim halaman pertama.
-  const view = renderSearchPage(query, items, 0)
+  // Halaman pertama dikirim bersamaan dengan penyimpanan hasil (untuk tombol Prev/Next).
+  const sid = Math.random().toString(36).slice(2, 8)
+  const view = renderSearchPage(query, items, 0, sid)
   const term = query.trim().toLowerCase().slice(0, 60)
   await Promise.all([
-    store.saveSearch(chatId, query, items),
+    store.saveSearch(chatId, query, items, sid).catch((e) => console.error('[webhook] gagal simpan hasil', e)),
     sendMessage(chatId, view.text, { reply_markup: view.markup }),
     term.length >= 2 ? store.trackTrend('q', term, term).catch(() => undefined) : undefined,
-    bg,
+    ...side,
   ])
 }
 
 // Tombol Prev / Next: ubah isi pesan yang sama, tanpa mengirim pesan baru.
-async function handleSearchPage(chatId: number, messageId: number | undefined, page: number) {
-  const cached = await store.getSearch(chatId)
+// arg = "<sid>:<halaman>" (tombol lama tanpa sid: "<halaman>").
+async function handleSearchPage(chatId: number, messageId: number | undefined, arg: string) {
+  const parts = arg.split(':')
+  const page = Number(parts.pop())
+  const sid = parts[0] // undefined untuk tombol versi lama
+
+  const cached = await store.getSearch(chatId, sid)
   if (!cached || messageId === undefined) {
     await sendMessage(chatId, '⌛ Hasil pencarian sudah kedaluwarsa. Cari lagi lewat tombol Search.', {
       reply_markup: MENU_INLINE,
@@ -973,7 +1027,7 @@ async function handleSearchPage(chatId: number, messageId: number | undefined, p
     return
   }
 
-  const view = renderSearchPage(cached.query, cached.items, page)
+  const view = renderSearchPage(cached.query, cached.items, page, sid ?? '')
   await tgCall('editMessageText', {
     chat_id: chatId,
     message_id: messageId,
