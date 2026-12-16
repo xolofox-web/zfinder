@@ -447,7 +447,7 @@ async function tgUploadVideo(
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         Referer: 'https://am.izzxd.my.id/',
       },
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(12_000),
     })
     if (!dl.ok) return false
     if ((dl.headers.get('content-type') || '').includes('text/html')) return false
@@ -467,7 +467,7 @@ async function tgUploadVideo(
     const res = await fetch(`https://api.telegram.org/bot${token}/sendVideo`, {
       method: 'POST',
       body: form,
-      signal: AbortSignal.timeout(20_000),
+      signal: AbortSignal.timeout(12_000),
     })
     const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
     return !!json?.ok
@@ -799,10 +799,11 @@ async function adminText(): Promise<string> {
 }
 
 // Satu tabel tombol untuk semua fitur admin
-async function adminPanel() {
+async function adminPanel(extra: Record<string, unknown>[][] = []) {
   const maint = await store.isMaintenance().catch(() => false)
   return {
     inline_keyboard: [
+      ...extra,
       [
         { text: '📊 Stats', callback_data: 'adm:stats' },
         { text: '🚩 Reports', callback_data: 'adm:reports' },
@@ -854,11 +855,16 @@ async function buildReports(): Promise<string> {
     (r, i) =>
       `${i + 1}. <code>${escapeHtml(r.url)}</code>\n   🚩 ${r.count} laporan · <a href="${escapeAttr(r.videoUrl)}">video</a>`
   )
-  return `<b>🚩 Preset yang dilaporkan</b> (${total})\n\n${lines.join('\n\n')}\n\n🕒 ${nowWIB()}`
+  return `<b>🚩 Preset yang dilaporkan</b> (${total})\n\n${lines.join('\n\n')}\n\n<i>Tombol 🗑 di bawah menghapus laporan supaya preset muncul lagi.</i>\n🕒 ${nowWIB()}`
 }
 
 // Ubah isi panel di pesan yang sama; kalau gagal, kirim sebagai pesan baru.
-async function showAdmin(chatId: number, messageId: number | undefined, text: string) {
+async function showAdmin(
+  chatId: number,
+  messageId: number | undefined,
+  text: string,
+  extra: Record<string, unknown>[][] = []
+) {
   const edited =
     messageId !== undefined &&
     (await tgCall('editMessageText', {
@@ -867,15 +873,32 @@ async function showAdmin(chatId: number, messageId: number | undefined, text: st
       text,
       parse_mode: 'HTML',
       link_preview_options: { is_disabled: true },
-      reply_markup: await adminPanel(),
+      reply_markup: await adminPanel(extra),
     }))
-  if (!edited) await sendMessage(chatId, text, { reply_markup: await adminPanel() })
+  if (!edited) await sendMessage(chatId, text, { reply_markup: await adminPanel(extra) })
 }
 
 async function handleAdminAction(chatId: number, messageId: number | undefined, action: string) {
   if (action === 'menu') return showAdmin(chatId, messageId, await adminText())
   if (action === 'stats') return showAdmin(chatId, messageId, await buildStats())
-  if (action === 'reports') return showAdmin(chatId, messageId, await buildReports())
+  if (action === 'reports') return showReports(chatId, messageId)
+  if (action.startsWith('rdel:')) {
+    await store.deleteReport(action.slice(5))
+    return showReports(chatId, messageId)
+  }
+  if (action === 'rclr') {
+    await showAdmin(chatId, messageId, '⚠️ Hapus <b>semua</b> laporan preset? Preset yang tersembunyi akan muncul lagi.', [
+      [
+        { text: '✅ Ya, hapus semua', callback_data: 'adm:rclr_yes' },
+        { text: '❌ Batal', callback_data: 'adm:reports' },
+      ],
+    ])
+    return
+  }
+  if (action === 'rclr_yes') {
+    await store.clearReports()
+    return showReports(chatId, messageId)
+  }
   if (action === 'broadcast') {
     await sendMessage(chatId, BROADCAST_PROMPT, {
       reply_markup: { force_reply: true, input_field_placeholder: 'Isi pengumuman…' },
@@ -903,6 +926,17 @@ async function handleAdminAction(chatId: number, messageId: number | undefined, 
     await store.setMaintenance(on)
     return showAdmin(chatId, messageId, await adminText())
   }
+}
+
+// Daftar laporan + tombol hapus per item (maks. 10) dan hapus semua.
+async function showReports(chatId: number, messageId: number | undefined) {
+  const { items } = await store.listReports(10)
+  const extra: Record<string, unknown>[][] = []
+  for (let i = 0; i < items.length; i += 5) {
+    extra.push(items.slice(i, i + 5).map((r, j) => ({ text: `🗑 ${i + j + 1}`, callback_data: `adm:rdel:${r.id}` })))
+  }
+  if (items.length > 0) extra.push([{ text: '🗑 Hapus semua laporan', callback_data: 'adm:rclr' }])
+  await showAdmin(chatId, messageId, await buildReports(), extra)
 }
 
 // Blokir / buka blokir satu pengguna (dari tombol panel maupun perintah teks).
@@ -939,7 +973,7 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
     return
   }
   if (cmd === '/reports') {
-    await sendMessage(chatId, await buildReports(), { reply_markup: await adminPanel() })
+    await showReports(chatId, undefined)
     return
   }
   if (cmd === '/block' || cmd === '/unblock') {
@@ -970,6 +1004,13 @@ async function handleAdmin(chatId: number, cmd: string, text: string) {
   }
 }
 
+// Penerima broadcast: semua pengguna kecuali yang diblokir.
+async function broadcastTargets(): Promise<number[]> {
+  const [users, blocked] = await Promise.all([store.listUsers(), store.listBlocked().catch(() => [] as number[])])
+  const skip = new Set(blocked)
+  return users.filter((u) => !skip.has(u))
+}
+
 async function previewBroadcast(chatId: number, body: string) {
   if (body.length > 3500) {
     await sendMessage(chatId, '⚠️ Pengumuman terlalu panjang (maksimal 3500 karakter).', {
@@ -977,7 +1018,7 @@ async function previewBroadcast(chatId: number, body: string) {
     })
     return
   }
-  const users = await store.listUsers()
+  const users = await broadcastTargets()
   await store.setPending(chatId, body)
   await sendMessage(
     chatId,
@@ -1006,7 +1047,7 @@ async function handleBroadcastDecision(chatId: number, yes: boolean) {
     return
   }
 
-  const users = await store.listUsers()
+  const users = await broadcastTargets()
   await sendMessage(chatId, `⏳ Mengirim ke ${users.length} pengguna…`)
 
   const text = `📢 <b>Pengumuman</b>\n\n${escapeHtml(body)}`
