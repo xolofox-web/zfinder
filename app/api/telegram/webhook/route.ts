@@ -70,6 +70,33 @@ const ADMIN_IDS = new Set(
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
+// Ulangi sekali kalau gagal karena gangguan sesaat (timeout / jaringan / 5xx / 429).
+async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
+  try {
+    return await fn()
+  } catch (e) {
+    const m = e instanceof Error ? e.message : ''
+    if (!/timeout|timed out|fetch failed|network|econn|etimedout|abort|\b5\d\d\b|\b429\b/i.test(m)) throw e
+    await sleep(400)
+    return fn()
+  }
+}
+
+// Pesan error untuk pengguna: detail teknis (Supabase, dll) hanya dilihat admin.
+function userFacingError(e: unknown, chatId: number): string {
+  const msg = e instanceof Error ? e.message : 'Terjadi kesalahan sistem'
+  if (ADMIN_IDS.has(chatId)) return msg
+  return /\[bot-store\]|supabase|schema cache|postgrest|jwt/i.test(msg)
+    ? 'Terjadi gangguan sementara. Coba lagi beberapa saat lagi.'
+    : msg
+}
+
+async function handleError(chatId: number, e: unknown) {
+  console.error('[webhook]', e)
+  await store.incr('error').catch(() => undefined)
+  await sendMessage(chatId, `❌ ${escapeHtml(userFacingError(e, chatId))}`).catch(() => undefined)
+}
+
 // ---------- sesi ----------
 //
 // Sesi disimpan di Supabase (lewat lib/bot-store), jadi terbaca di semua instance
@@ -172,8 +199,8 @@ export async function POST(req: Request) {
       try {
         const [, ok] = await Promise.all([cbChatId > 0 ? store.touchUser(cbChatId) : undefined, allowed(cbChatId)])
         if (ok) await handleCallback(cbChatId, cb.data, cbMessageId)
-      } catch {
-        /* abaikan */
+      } catch (e) {
+        await handleError(cbChatId, e)
       }
     }
     await ack
@@ -198,11 +225,7 @@ export async function POST(req: Request) {
       await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text)
     }
   } catch (e) {
-    await store.incr('error').catch(() => undefined)
-    await sendMessage(
-      chatId,
-      `❌ ${escapeHtml(e instanceof Error ? e.message : 'Terjadi kesalahan sistem')}`
-    ).catch(() => undefined)
+    await handleError(chatId, e)
   }
 
   return NextResponse.json({ ok: true })
@@ -507,7 +530,23 @@ async function sendVideoInfo(
 // Tipe hasil findPresets (dipakai supaya hasil cache bertipe sama).
 type Found = Awaited<ReturnType<typeof findPresets>>
 
+// Kunci per pengguna+link: mencegah hasil ganda kalau link dikirim berulang kali
+// atau Telegram mengirim ulang update yang sama saat proses masih berjalan.
 async function doFind(base: string, chatId: number, videoUrl: string) {
+  const key = `find:${chatId}:${store.normalizeUrl(videoUrl)}`.slice(0, 200)
+  const got = await store.tryLock(key, 60).catch(() => true) // kalau DB bermasalah, tetap lanjut
+  if (!got) {
+    await sendMessage(chatId, '⏳ Link ini sedang diproses, tunggu sebentar ya.')
+    return
+  }
+  try {
+    await runFind(base, chatId, videoUrl)
+  } finally {
+    await store.unlock(key).catch(() => undefined)
+  }
+}
+
+async function runFind(base: string, chatId: number, videoUrl: string) {
   // Hal yang tidak saling bergantung dijalankan bersamaan, bukan satu per satu.
   const [, , cached] = await Promise.all([
     sendChatAction(chatId, 'typing').catch(() => undefined),
@@ -521,7 +560,7 @@ async function doFind(base: string, chatId: number, videoUrl: string) {
   if (found) {
     bg = store.incr('cache_hit').catch(() => undefined)
   } else {
-    found = await findPresets(base, videoUrl)
+    found = await withRetry(() => findPresets(base, videoUrl))
     bg = store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined)
   }
   const { video, presets: all } = found
@@ -560,8 +599,17 @@ async function doFind(base: string, chatId: number, videoUrl: string) {
   }
 
   const refIds = await refs
+  let failed = 0
   for (let i = 0; i < shown.length; i++) {
-    await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl, counts[shown[i].url] ?? 0, refIds[i])
+    try {
+      await sendPreset(chatId, shown[i], i + 1, presets.length, video.author, videoUrl, counts[shown[i].url] ?? 0, refIds[i])
+    } catch (e) {
+      failed++
+      console.error('[webhook] gagal kirim preset', i + 1, e)
+    }
+  }
+  if (failed > 0) {
+    await sendMessage(chatId, `⚠️ ${failed} preset gagal terkirim. Kirim ulang link videonya untuk mencoba lagi.`).catch(() => undefined)
   }
   if (presets.length > shown.length) {
     await sendMessage(chatId, `… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
@@ -634,6 +682,17 @@ function renderSearchPage(query: string, items: SearchItem[], page: number) {
 }
 
 async function doSearch(base: string, chatId: number, query: string) {
+  const key = `search:${chatId}:${query.trim().toLowerCase()}`.slice(0, 200)
+  const got = await store.tryLock(key, 30).catch(() => true)
+  if (!got) return // permintaan yang sama sedang diproses; jangan kirim hasil ganda
+  try {
+    await runSearch(base, chatId, query)
+  } finally {
+    await store.unlock(key).catch(() => undefined)
+  }
+}
+
+async function runSearch(base: string, chatId: number, query: string) {
   const [, , cached] = await Promise.all([
     sendChatAction(chatId, 'typing').catch(() => undefined),
     store.incr('search').catch(() => undefined),
@@ -646,7 +705,7 @@ async function doSearch(base: string, chatId: number, query: string) {
   if (items) {
     bg = store.incr('cache_hit').catch(() => undefined)
   } else {
-    items = await searchVideos(base, query)
+    items = await withRetry(() => searchVideos(base, query))
     bg = items.length > 0 ? store.setQueryCache(query, items).catch(() => undefined) : Promise.resolve()
   }
 
