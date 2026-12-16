@@ -440,12 +440,16 @@ export async function setQueryCache(query: string, items: SearchItem[]) {
 // Halaman hasil pencarian per chat
 // ======================================================================
 
-export async function saveSearch(chatId: number, query: string, items: SearchItem[]) {
-  await kvSet(`search:${chatId}`, { query, items }, 30 * 60)
+// sid = id pencarian (dibawa tombol Prev/Next). Tiap pencarian punya tempat sendiri,
+// jadi pesan lama tidak tertimpa hasil pencarian yang lebih baru.
+const searchKey = (chatId: number, sid?: string) => (sid ? `search:${chatId}:${sid}` : `search:${chatId}`)
+
+export async function saveSearch(chatId: number, query: string, items: SearchItem[], sid?: string) {
+  await kvSet(searchKey(chatId, sid), { query, items }, 30 * 60)
 }
 
-export async function getSearch(chatId: number) {
-  return kvGet<{ query: string; items: SearchItem[] }>(`search:${chatId}`)
+export async function getSearch(chatId: number, sid?: string) {
+  return kvGet<{ query: string; items: SearchItem[] }>(searchKey(chatId, sid))
 }
 
 // ======================================================================
