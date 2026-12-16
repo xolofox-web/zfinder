@@ -76,6 +76,25 @@ async function countRows(table: string, where?: (q: any) => any): Promise<number
   return count ?? 0
 }
 
+// ---- kunci sementara (mencegah pemrosesan ganda) ----
+
+// true kalau kunci berhasil diambil; false kalau masih dipegang proses lain.
+export async function tryLock(key: string, sec: number): Promise<boolean> {
+  const now = Date.now()
+  const { data, error } = await db().rpc('bot_try_lock', {
+    p_key: `lock:${key}`,
+    p_now: iso(now),
+    p_expires: iso(now + sec * 1000),
+  })
+  fail(error, 'tryLock')
+  return data === true
+}
+
+export async function unlock(key: string) {
+  const { error } = await db().rpc('bot_take', { p_key: `lock:${key}`, p_now: iso(Date.now()) })
+  fail(error, 'unlock')
+}
+
 // ---- key-value dengan kedaluwarsa (tabel bot_kv) ----
 
 async function kvGet<T>(key: string): Promise<T | null> {
