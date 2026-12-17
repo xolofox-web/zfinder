@@ -699,6 +699,41 @@ async function tgCall(method: string, payload: Record<string, unknown>): Promise
   return (await tgSend(method, payload)) !== 'fail'
 }
 
+// ---------- pesan status (berubah selagi diproses) ----------
+//
+// Dipakai saat pencarian harus menunggu API luar (bukan dari cache), supaya pengguna
+// tau bot SEDANG bekerja, bukan macet. sendMessage() biasa (lib/telegram) tidak
+// mengembalikan message_id, jadi di sini panggil Bot API langsung untuk dapat id-nya.
+
+async function sendStatus(chatId: number, text: string): Promise<number | undefined> {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return undefined
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, text, parse_mode: 'HTML' }),
+      signal: AbortSignal.timeout(10_000),
+    })
+    const json = (await res.json().catch(() => null)) as { ok?: boolean; result?: { message_id?: number } } | null
+    return json?.ok ? json.result?.message_id : undefined
+  } catch {
+    return undefined
+  }
+}
+
+// Ganti isi pesan status (mis. dari "mencari video" -> "mengecek preset"). Gagal diam-diam.
+function editStatus(chatId: number, messageId: number | undefined, text: string) {
+  if (!messageId) return
+  tgCall('editMessageText', { chat_id: chatId, message_id: messageId, text, parse_mode: 'HTML' }).catch(() => undefined)
+}
+
+// Hapus pesan status begitu hasil asli mulai dikirim. Gagal diam-diam (mis. sudah dihapus pengguna).
+function deleteStatus(chatId: number, messageId: number | undefined) {
+  if (!messageId) return
+  tgCall('deleteMessage', { chat_id: chatId, message_id: messageId }).catch(() => undefined)
+}
+
 // Cadangan kalau Telegram gagal mengambil URL video sendiri (mis. butuh Referer):
 // unduh videonya di server, lalu unggah ke Telegram sebagai file (maks ~50 MB).
 async function tgUploadVideo(
@@ -844,6 +879,10 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
   ]
   if (chatId > 0) side.push(store.userHit(chatId, 'find').catch(() => undefined))
 
+  // Pesan status: cuma muncul kalau memang harus nunggu API luar (bukan dari cache),
+  // supaya pengguna tau bot BENERAN sedang mencari, bukan macet.
+  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔍 Sedang mencari video & preset-nya, tunggu sebentar ya...')
+
   // Pakai cache dulu supaya link yang sama tidak diambil ulang dari API.
   let found = cached
   if (found) {
@@ -853,6 +892,9 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
     side.push(store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined))
   }
   const { video, presets: all } = found
+  const statusId = await statusIdP
+  // Video sudah ketemu, tapi presetnya masih dicek hidup/mati -> ganti isi pesan statusnya.
+  editStatus(chatId, statusId, '📋 Video ketemu! Lagi mengecek status preset-nya...')
 
   // 1) Info video langsung dikirim, tanpa menunggu pengecekan preset.
   const lines = [
@@ -860,6 +902,8 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
     `👁 ${fmtNum(video.views)} · ❤️ ${fmtNum(video.likes)} · 💬 ${fmtNum(video.comments)}`,
   ]
   if (video.musicTitle) lines.push(`🎵 ${escapeHtml(video.musicTitle)}`)
+  // Hasil asli mau mulai dikirim -> pesan status dihapus di sini (bukan ditunggu).
+  deleteStatus(chatId, statusId)
   const videoSent = sendVideoInfo(chatId, lines.join('\n'), videoUrl, video as unknown as Record<string, unknown>).catch(
     (e) => console.error('[webhook] gagal kirim info video', e)
   )
@@ -1042,6 +1086,9 @@ async function runSearch(base: string, chatId: number, query: string, cached: Se
   ]
   if (chatId > 0) side.push(store.userHit(chatId, 'search').catch(() => undefined))
 
+  // Pesan status: cuma muncul kalau memang harus nunggu API luar (bukan dari cache).
+  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔎 Sedang mencari, tunggu sebentar ya...')
+
   // Pakai cache dulu (15 menit) supaya pencarian yang sama tidak diulang ke API.
   let items = cached
   if (items) {
@@ -1050,6 +1097,9 @@ async function runSearch(base: string, chatId: number, query: string, cached: Se
     items = await withRetry(() => searchVideos(base, query))
     if (items.length > 0) side.push(store.setQueryCache(query, items).catch(() => undefined))
   }
+
+  // Hasil asli mau mulai dikirim (baik kosong maupun ada) -> pesan status dihapus.
+  deleteStatus(chatId, await statusIdP)
 
   if (items.length === 0) {
     await sendMessage(chatId, `🔍 Tidak ada hasil untuk "<b>${escapeHtml(query)}</b>".`, {
@@ -2041,10 +2091,15 @@ async function checkPresetLinks(chatId: number, text: string) {
   }
 
   await sendChatAction(chatId, 'typing').catch(() => undefined)
+  const statusId = await sendStatus(
+    chatId,
+    preset.length > 1 ? `🔍 Sedang mengecek ${preset.length} link preset, tunggu sebentar ya...` : '🔍 Sedang mengecek link preset-nya, tunggu sebentar ya...'
+  )
   const [results, counts] = await Promise.all([
     Promise.all(preset.map((u) => checkLink(u))),
     store.reportCounts(preset).catch(() => ({}) as Record<string, number>),
   ])
+  deleteStatus(chatId, statusId)
   await store.incr('link_check').catch(() => undefined)
 
   const blocks = results.map((r, i) =>
