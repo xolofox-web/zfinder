@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
+import { makeQrPng } from '@/lib/qr'
 import { checkLink, filterAlive, splitLinks, type LinkCheck } from '@/lib/preset-health'
 import { broadcastTargets, runBroadcast, sendDraft, summaryText, type Draft } from '@/lib/broadcast'
 import {
@@ -781,6 +782,35 @@ async function tgUploadVideo(
   }
 }
 
+// Kirim foto dari data (bukan URL) lewat multipart, dipakai untuk gambar QR buatan sendiri.
+// 'unknown' = timeout; Telegram bisa saja tetap mengirimnya, jadi jangan kirim ulang.
+async function tgSendPhotoFile(
+  chatId: number,
+  png: ArrayBuffer,
+  caption: string,
+  reply_markup: Record<string, unknown>
+): Promise<SendState> {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return 'fail'
+  try {
+    const form = new FormData()
+    form.append('chat_id', String(chatId))
+    form.append('caption', caption)
+    form.append('parse_mode', 'HTML')
+    form.append('reply_markup', JSON.stringify(reply_markup))
+    form.append('photo', new Blob([png], { type: 'image/png' }), 'qr.png')
+    const res = await fetch(`https://api.telegram.org/bot${token}/sendPhoto`, {
+      method: 'POST',
+      body: form,
+      signal: AbortSignal.timeout(15_000),
+    })
+    const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
+    return json?.ok ? 'ok' : 'fail'
+  } catch (e) {
+    return e instanceof Error && (e.name === 'TimeoutError' || e.name === 'AbortError') ? 'unknown' : 'fail'
+  }
+}
+
 // Ambil string URL pertama yang valid dari beberapa kemungkinan nama field.
 function pickUrl(obj: Record<string, unknown>, keys: string[]): string | undefined {
   for (const k of keys) {
@@ -1033,7 +1063,19 @@ async function sendPreset(
   ].join('\n')
 
   const id = refId ?? (await store.saveRef({ url: p.url, videoUrl, author: p.author || videoAuthor }).catch(() => undefined))
-  await sendMessage(chatId, body, { reply_markup: presetKeyboard(p.url, { refId: id, faved }) })
+  const reply_markup = presetKeyboard(p.url, { refId: id, faved })
+
+  // Tampilkan QR dari link preset di samping link-nya (dikirim sebagai foto + keterangan).
+  // Kalau QR gagal dibuat / dikirim, jatuh kembali ke pesan teks seperti biasa.
+  const caption = `${body}\n\n📱 <i>Scan QR untuk membuka preset di perangkat lain.</i>`
+  if (caption.length <= 1000) {
+    const qr = await makeQrPng(p.url)
+    if (qr) {
+      const state = await tgSendPhotoFile(chatId, qr, caption, reply_markup)
+      if (state !== 'fail') return
+    }
+  }
+  await sendMessage(chatId, body, { reply_markup })
 }
 
 // ---------- /search ----------
