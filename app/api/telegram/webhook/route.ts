@@ -2,7 +2,7 @@
 import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
-import { filterAlive } from '@/lib/preset-health'
+import { checkLink, filterAlive, splitLinks, type LinkCheck } from '@/lib/preset-health'
 import { broadcastTargets, runBroadcast, sendDraft, summaryText, type Draft } from '@/lib/broadcast'
 import {
   sendMessage,
@@ -50,7 +50,7 @@ Masukkan judul lagu yang digunakan dalam video. Temukan video yang sesuai, lalu 
 ⏹ <b>STOP SESSION</b>
 Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakannya kembali, cukup tekan "/start".
 
-⭐ <b>FAVORIT, RIWAYAT &amp; POPULER</b>
+✅ <b>CEK LINK PRESET</b>\nPunya link preset Alight Motion dan ingin tahu masih aktif atau sudah mati? Tempel saja linknya ke sini atau pakai /cek.\n\n⭐ <b>FAVORIT, RIWAYAT &amp; POPULER</b>
 Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau Riwayat, atau lihat yang sedang ramai di Populer. Punya masukan? Kirim /saran.
 
 ⚙️ <b>INFORMASI TAMBAHAN</b>
@@ -64,6 +64,7 @@ Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau 
 
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 const SARAN_PROMPT = '💬 Ketik saran atau masukan kamu untuk admin:'
+const CHECK_PROMPT = '✅ Tempel link preset Alight Motion yang mau dicek (boleh beberapa):'
 
 // Bagian pesan Telegram yang dipakai bot tapi belum ada di tipe TgUpdate.
 type RawFrom = { username?: string; first_name?: string; last_name?: string }
@@ -97,9 +98,12 @@ const MENU_INLINE = {
     ],
     [
       { text: '🔥 Populer', callback_data: 'menu:trend' },
-      { text: '❓ Bantuan', callback_data: 'menu:help' },
+      { text: '✅ Cek Preset', callback_data: 'menu:check' },
     ],
-    [{ text: '⏹ Stop', callback_data: 'session:stop' }],
+    [
+      { text: '❓ Bantuan', callback_data: 'menu:help' },
+      { text: '⏹ Stop', callback_data: 'session:stop' },
+    ],
   ],
 }
 
@@ -443,6 +447,10 @@ async function handleMenuAction(chatId: number, data?: string) {
     })
   } else if (data === 'menu:help') {
     await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
+  } else if (data === 'menu:check') {
+    await sendMessage(chatId, `${CHECK_PROMPT}\n<i>Contoh: https://alightcreative.com/am/share/…</i>`, {
+      reply_markup: { force_reply: true, input_field_placeholder: 'Link preset…' },
+    })
   } else if (data === 'menu:fav') {
     sendChatAction(chatId, 'typing').catch(() => undefined)
     await showView(chatId, undefined, await renderFavorites(chatId))
@@ -565,6 +573,19 @@ async function handleMessage(
     return
   }
 
+  // Cek link preset: lewat /cek, balasan prompt, atau menempel link Alight Motion langsung
+  if (cmd === '/cek' || (replyText?.startsWith(CHECK_PROMPT) && !cmd)) {
+    const src = cmd === '/cek' ? arg : text
+    if (!src) {
+      await sendMessage(chatId, `${CHECK_PROMPT}\n<i>Contoh: https://alightcreative.com/am/share/…</i>`, {
+        reply_markup: { force_reply: true, input_field_placeholder: 'Link preset…' },
+      })
+    } else {
+      await checkPresetLinks(chatId, src)
+    }
+    return
+  }
+
   // Jawaban untuk pertanyaan "Ketik judul lagu..." → langsung dicari
   if (replyText?.startsWith(SEARCH_PROMPT) && !cmd && !url) {
     await doSearch(base, chatId, text)
@@ -581,7 +602,9 @@ async function handleMessage(
       await sendMessage(chatId, '⚠️ Format: <code>/find https://www.tiktok.com/...</code>')
       return
     }
-    await doFind(base, chatId, url)
+    const lk = splitLinks(text)
+    if (lk.preset.length > 0 && lk.other.length === 0) await checkPresetLinks(chatId, text)
+    else await doFind(base, chatId, url)
     return
   }
 
@@ -597,7 +620,11 @@ async function handleMessage(
   // Pesan biasa: di chat pribadi, link video langsung diproses. Di grup diabaikan.
   if (!cmd) {
     if (!isPrivate) return
-    if (url) {
+    const lk = splitLinks(text)
+    if (lk.preset.length > 0 && lk.other.length === 0) {
+      // Link preset Alight Motion (bukan link video): cek apakah masih aktif
+      await checkPresetLinks(chatId, text)
+    } else if (url) {
       await doFind(base, chatId, url)
     } else {
       await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau tekan tombol di bawah.', {
@@ -1056,7 +1083,7 @@ async function handleReport(chatId: number, messageId: number | undefined, refId
     for (const adminId of ADMIN_IDS) {
       await sendMessage(
         adminId,
-        `🚩 <b>Laporan preset mati</b> (${r.count} laporan)\n<code>${escapeHtml(r.url)}</code>\n🎬 ${escapeHtml(r.videoUrl)}`
+        `🚩 <b>Laporan preset mati</b> (${r.count} laporan)\n<code>${escapeHtml(r.url)}</code>${r.videoUrl ? `\n🎬 ${escapeHtml(r.videoUrl)}` : ''}`
       ).catch(() => undefined)
     }
   }
@@ -1135,6 +1162,7 @@ async function buildStats(): Promise<string> {
       `🚩 Laporan: <b>${o.report}</b>`,
       `⭐ Favorit disimpan: <b>${o.fav_add}</b>`,
       `🧹 Preset mati terdeteksi otomatis: <b>${o.dead_auto}</b>`,
+      `✅ Cek link manual: <b>${o.link_check}</b>`,
       `💬 Saran masuk: <b>${o.feedback}</b>`,
       `❌ Error: <b>${o.error}</b>`,
     ].join('\n')
@@ -1156,7 +1184,7 @@ async function buildReports(): Promise<string> {
   if (items.length === 0) return `✅ Belum ada laporan preset.\n\n🕒 ${nowWIB()}`
   const lines = items.map(
     (r, i) =>
-      `${i + 1}. <code>${escapeHtml(r.url)}</code>\n   🚩 ${r.count} laporan · <a href="${escapeAttr(r.videoUrl)}">video</a>`
+      `${i + 1}. <code>${escapeHtml(r.url)}</code>\n   🚩 ${r.count} laporan · ${r.videoUrl ? `<a href="${escapeAttr(r.videoUrl)}">video</a>` : 'dicek manual'}`
   )
   return `<b>🚩 Preset yang dilaporkan</b> (${total})\n\n${lines.join('\n\n')}\n\n<i>Tombol 🗑 di bawah menghapus laporan supaya preset muncul lagi.</i>\n🕒 ${nowWIB()}`
 }
@@ -1683,7 +1711,7 @@ async function renderFavorites(chatId: number, page = 0): Promise<View> {
   const start = cur * LIST_PAGE
   const lines = items.map(
     (f, i) =>
-      `${start + i + 1}. ${escapeHtml(handle(f.author))} · <i>disimpan ${ago(f.at)}</i>\n<code>${escapeHtml(f.url)}</code>`
+      `${start + i + 1}. ${f.author ? escapeHtml(handle(f.author)) : 'Preset manual'} · <i>disimpan ${ago(f.at)}</i>\n<code>${escapeHtml(f.url)}</code>`
   )
   return {
     text:
@@ -1883,4 +1911,132 @@ async function submitFeedback(chatId: number, raw: string) {
   )
   await store.incr('feedback').catch(() => undefined)
   await sendMessage(chatId, '✅ Terima kasih! Saranmu sudah dikirim ke admin.', { reply_markup: MENU_INLINE })
+}
+
+// ---------- cek link preset manual ----------
+
+const HTTP_TEXT: Record<number, string> = {
+  200: 'OK',
+  201: 'Created',
+  202: 'Accepted',
+  204: 'No Content',
+  301: 'Moved Permanently',
+  302: 'Found',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  404: 'Not Found',
+  410: 'Gone',
+  429: 'Too Many Requests',
+  500: 'Internal Server Error',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+}
+
+// Satu blok hasil analisis untuk satu link.
+function renderLinkAnalysis(r: LinkCheck, reported: number, seq?: { n: number; total: number }): string {
+  const [dot, status] =
+    r.state === 'alive'
+      ? ['🟢', 'LINK AKTIF']
+      : r.state === 'dead'
+        ? ['🔴', 'LINK MATI']
+        : ['🟡', 'TIDAK DAPAT DIPASTIKAN']
+  const http = r.status ? `${r.status}${HTTP_TEXT[r.status] ? ' ' + HTTP_TEXT[r.status] : ''}` : 'Tidak ada respons'
+
+  const detail =
+    r.state === 'alive'
+      ? [
+          '✅ Link berhasil memberikan respons dari server.',
+          '⚠️ Status aktif belum menjamin preset dapat dibuka atau digunakan dengan normal.',
+        ]
+      : r.state === 'dead'
+        ? [
+            '❌ Server menyatakan link ini tidak ditemukan.',
+            '💡 Preset kemungkinan sudah dihapus oleh pemiliknya. Coba cari preset lain dari video yang sama.',
+          ]
+        : [
+            `⚠️ Pemeriksaan tidak konklusif${r.reason ? `: ${escapeHtml(r.reason)}` : ''}.`,
+            '💡 Coba buka link secara manual lewat aplikasi Alight Motion.',
+          ]
+
+  const report =
+    reported > 0
+      ? [
+          `┃ ⚠️ Laporan link tidak berfungsi: <b>${reported} kali</b>`,
+          '┃ 👥 Dilaporkan oleh pengguna ZFinder.',
+          '┃ 📊 Perlu diperiksa kembali secara manual.',
+        ]
+      : ['┃ ✅ Belum ada laporan link tidak berfungsi.', '┃ 👥 Belum ada pengguna ZFinder yang melaporkan link ini.']
+
+  return [
+    ...(seq ? [`🔢 <b>LINK ${seq.n} DARI ${seq.total}</b>\n`] : []),
+    '📋 <b>INFORMASI PEMERIKSAAN</b>',
+    '',
+    `${dot} <b>Status</b> : ${status}`,
+    `📡 <b>HTTP Status</b> : <code>${escapeHtml(http)}</code>`,
+    '🌐 <b>Platform</b> : Alight Motion',
+    '',
+    '🔗 <b>LINK PRESET</b>',
+    `└ <code>${escapeHtml(r.url)}</code>`,
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '',
+    '🚨 <b>USER REPORT</b>',
+    ...report,
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '',
+    '🛡️ <b>DETAIL STATUS</b>',
+    ...detail,
+  ].join('\n')
+}
+
+async function checkPresetLinks(chatId: number, text: string) {
+  const { preset, other } = splitLinks(text)
+  if (preset.length === 0) {
+    await sendMessage(
+      chatId,
+      '⚠️ Tidak ada link preset Alight Motion di pesan itu.\n' +
+        '<i>Link harus dari alightcreative.com atau alightmotion.com. ' +
+        (other.length > 0
+          ? 'Untuk link video TikTok / Instagram, kirim langsung tanpa /cek.'
+          : 'Contoh: https://alightcreative.com/am/share/…') +
+        '</i>',
+      { reply_markup: MENU_INLINE }
+    )
+    return
+  }
+
+  await sendChatAction(chatId, 'typing').catch(() => undefined)
+  const [results, counts] = await Promise.all([
+    Promise.all(preset.map((u) => checkLink(u))),
+    store.reportCounts(preset).catch(() => ({}) as Record<string, number>),
+  ])
+  await store.incr('link_check').catch(() => undefined)
+
+  const blocks = results.map((r, i) =>
+    renderLinkAnalysis(r, counts[r.url] ?? 0, results.length > 1 ? { n: i + 1, total: results.length } : undefined)
+  )
+  const note = other.length > 0 ? '\n\nℹ️ <i>Link selain Alight Motion tidak ikut dicek.</i>' : ''
+  const wrap = (inner: string) =>
+    `╭━━━ 🔎 <b>PRESET LINK ANALYSIS</b> ━━━╮\n\n${inner}${note}\n\n╰━━━━━━━━━━━━━━━━━━━━╯`
+  const body = wrap(blocks.join('\n\n▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬▬\n\n'))
+
+  // Terlalu panjang untuk satu pesan Telegram (maks. 4096 karakter): kirim satu pesan per link.
+  if (body.length > 3800) {
+    for (let i = 0; i < blocks.length; i++) {
+      await sendMessage(chatId, wrap(blocks[i]), i === blocks.length - 1 ? { reply_markup: MENU_INLINE } : undefined)
+    }
+    return
+  }
+
+  // Satu link yang belum mati: beri tombol Buka / Salin / Favorit / Laporkan seperti hasil pencarian biasa.
+  if (results.length === 1 && results[0].state !== 'dead') {
+    const refId = await store.saveRef({ url: results[0].url, videoUrl: '', author: '' }).catch(() => undefined)
+    const faved = (await store.favoriteUrls(chatId, [results[0].url]).catch(() => new Set<string>())).has(results[0].url)
+    await sendMessage(chatId, body, { reply_markup: presetKeyboard(results[0].url, { refId, faved }) })
+    return
+  }
+  await sendMessage(chatId, body, { reply_markup: MENU_INLINE })
 }
