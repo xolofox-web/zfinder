@@ -25,7 +25,7 @@ const CACHE_EMPTY_SEC = 10 * 60 // cache hasil kosong: 10 menit (pembuat video b
 const QUERY_CACHE_SEC = 15 * 60 // cache hasil pencarian: 15 menit
 const H = 3600_000
 const PAGE = 1000 // batas baris per permintaan di Supabase (PostgREST)
-const COUNTERS = ['find', 'find_ok', 'find_empty', 'search', 'start', 'report', 'error', 'cache_hit', 'dead_auto', 'fav_add', 'feedback'] as const
+const COUNTERS = ['find', 'find_ok', 'find_empty', 'search', 'start', 'report', 'error', 'cache_hit', 'dead_auto', 'fav_add', 'feedback', 'link_check'] as const
 
 // ======================================================================
 // Klien Supabase & helper
