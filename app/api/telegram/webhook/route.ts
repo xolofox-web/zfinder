@@ -62,6 +62,24 @@ Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau 
 
 <b>TIPS:</b> Pastikan link video yang dikirim benar agar proses pencarian berjalan dengan lancar.`
 
+// Dikirim hanya sekali, ke pengguna yang BENAR-BENAR baru pertama kali /start.
+const ONBOARDING_TEXT = `👋 <b>HAI, SELAMAT DATANG DI ZFINDER!</b>
+
+Senang kamu mampir. ZFinder bantu kamu nemuin link preset Alight Motion dari video TikTok / Instagram yang kamu suka — tinggal kirim link-nya atau cari pakai judul lagu.
+
+<b>Biar langsung kebayang, ini 3 langkah awalnya:</b>
+
+<blockquote>1️⃣ <b>Kirim link video</b>
+Salin link TikTok/Instagram, tempel di sini. ZFinder otomatis cari preset-nya.</blockquote>
+
+<blockquote>2️⃣ <b>Atau cari pakai judul lagu</b>
+Nggak punya link? Ketik aja judul lagunya lewat tombol 🔎 Cari Lagu.</blockquote>
+
+<blockquote>3️⃣ <b>Simpan yang kamu suka</b>
+Tekan ⭐ di bawah preset buat simpan ke Favorit. Kamu juga bakal otomatis dikasih tahu kalau link preset favoritmu ternyata mati.</blockquote>
+
+Semua menu ada di tombol bawah ini. Kalau bingung kapan aja, tinggal ketik /help. Yuk coba kirim link pertamamu! 🚀`
+
 const SEARCH_PROMPT = '🔎 Ketik judul lagu yang mau dicari:'
 const SARAN_PROMPT = '💬 Ketik saran atau masukan kamu untuk admin:'
 const CHECK_PROMPT = '✅ Tempel link preset Alight Motion yang mau dicek (boleh beberapa):'
@@ -315,13 +333,23 @@ export async function POST(req: Request) {
   // setelah respons bisa dimatikan di tengah jalan.
   const msgSession = store.sessionTouch(chatId)
   msgSession.catch(() => undefined) // cegah "unhandled rejection" kalau hasilnya tidak terpakai
+
+  // Onboarding: hanya untuk /start, dicek SEBELUM touchUser() supaya belum ter-upsert
+  // (kalau dibarengkan lewat Promise.all, urutan keduanya ke database tidak terjamin).
+  const cmd0 = text.split(/\s+/)[0]?.toLowerCase()
+  const isStartCmd = cmd0 === '/start' || cmd0 === '/menu'
+  let isNewUser = false
+  if (isPrivate && isStartCmd) {
+    isNewUser = !(await store.isKnownUser(chatId).catch(() => true))
+  }
+
   try {
     const [, ok] = await Promise.all([
       isPrivate ? store.touchUser(chatId, whoOf(raw?.from)).catch(() => undefined) : undefined,
       allowed(chatId, isPrivate),
     ])
     if (ok) {
-      await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text, msgSession)
+      await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text, msgSession, isNewUser)
     }
   } catch (e) {
     await handleError(chatId, e)
@@ -468,7 +496,8 @@ async function handleMessage(
   text: string,
   isPrivate: boolean,
   replyText?: string,
-  sessionP?: Promise<boolean>
+  sessionP?: Promise<boolean>,
+  isNewUser = false
 ) {
   const [first, ...rest] = text.split(/\s+/)
   const cmd = first.startsWith('/') ? first.split('@')[0].toLowerCase() : ''
@@ -525,7 +554,10 @@ async function handleMessage(
   // /start (dan /menu) selalu diizinkan: memulai / memperbarui sesi
   if (cmd === '/start' || cmd === '/menu') {
     await startSession(chatId)
-    await sendMessage(chatId, START_TEXT, { reply_markup: MENU_INLINE })
+    // Pengguna baru dapat pesan onboarding (sekali saja); pengguna lama tetap pesan START biasa.
+    await sendMessage(chatId, isNewUser && cmd === '/start' ? ONBOARDING_TEXT : START_TEXT, {
+      reply_markup: MENU_INLINE,
+    })
     return
   }
 
