@@ -2,6 +2,7 @@
   "framework": "nextjs",
   "regions": ["sin1"],
   "crons": [
-    { "path": "/api/cron/sessions", "schedule": "0 0 * * *" }
+    { "path": "/api/cron/sessions", "schedule": "0 0 * * *" },
+    { "path": "/api/cron/check-favorites", "schedule": "0 3 * * *" }
   ]
 }
