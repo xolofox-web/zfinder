@@ -135,6 +135,14 @@ export async function touchUser(chatId: number, who?: Who) {
   fail(error, 'touchUser')
 }
 
+// Dipakai khusus untuk /start: true kalau chatId ini SUDAH pernah tercatat (bukan pengguna baru).
+// Dicek sebelum touchUser() supaya tidak keduluan ter-upsert (baru dipanggil dari /start, bukan tiap pesan).
+export async function isKnownUser(chatId: number): Promise<boolean> {
+  const { data, error } = await db().from('bot_users').select('chat_id').eq('chat_id', chatId).maybeSingle()
+  fail(error, 'isKnownUser')
+  return data !== null
+}
+
 // Tambah hitungan aktivitas satu pengguna (untuk "Info Pengguna").
 export async function userHit(chatId: number, kind: 'find' | 'search') {
   const { error } = await db().rpc('bot_user_hit', { p_chat: chatId, p_kind: kind })
@@ -810,6 +818,38 @@ export async function getLinkStatuses(urls: string[]): Promise<Record<string, bo
 // Hidup dicatat 6 jam, mati 24 jam.
 export async function setLinkStatus(url: string, alive: boolean) {
   await kvSet(linkKey(url), alive, alive ? 6 * 3600 : 24 * 3600)
+}
+
+// ======================================================================
+// Status preset Favorit (dipakai cron harian untuk mendeteksi PERUBAHAN status,
+// terpisah dari cache cepat di atas yang kedaluwarsanya terlalu singkat untuk ini)
+// ======================================================================
+
+const favStatusKey = (url: string) => `favstatus:${sha(url).slice(0, 20)}`
+
+export async function getFavoriteStatus(url: string): Promise<'alive' | 'dead' | null> {
+  return kvGet<'alive' | 'dead'>(favStatusKey(url))
+}
+
+export async function setFavoriteStatus(url: string, state: 'alive' | 'dead') {
+  await kvSet(favStatusKey(url), state, 35 * 24 * 3600) // 35 hari, lebih lama dari jeda cron
+}
+
+// Semua URL unik yang ada di Favorit siapa pun, beserta chat_id yang memfavoritkannya.
+export async function allFavoriteUrls(): Promise<Map<string, number[]>> {
+  const out = new Map<string, number[]>()
+  for (let from = 0; ; from += PAGE) {
+    const { data, error } = await db().from('bot_favorites').select('url,chat_id').range(from, from + PAGE - 1)
+    fail(error, 'allFavoriteUrls')
+    const rows = (data ?? []) as { url: string; chat_id: number }[]
+    for (const r of rows) {
+      const list = out.get(r.url)
+      if (list) list.push(Number(r.chat_id))
+      else out.set(r.url, [Number(r.chat_id)])
+    }
+    if (rows.length < PAGE) break
+  }
+  return out
 }
 
 // ======================================================================
