@@ -337,7 +337,13 @@ export function decodeEntities(s: string): string {
     .replace(/&quot;/g, '"')
     .replace(/&#x2F;/gi, '/')
     .replace(/&#39;|&#x27;/g, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => safeCodePoint(parseInt(h, 16), m))
+    .replace(/&#(\d+);/g, (m, n) => safeCodePoint(Number(n), m))
+}
+
+// Titik kode tidak valid (di luar rentang Unicode) dibiarkan apa adanya, supaya tidak melempar error.
+function safeCodePoint(n: number, fallback: string): string {
+  return Number.isInteger(n) && n >= 0 && n <= 0x10ffff ? String.fromCodePoint(n) : fallback
 }
 
 // Tautan bio TikTok sering TANPA skema ("linktr.ee/nama"). Jadikan https:// supaya bisa diproses.
