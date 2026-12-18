@@ -107,38 +107,37 @@ export type TraceResult = {
   unmatchedPresets: string[] // link preset di halaman kreator yang TIDAK terbukti cocok dengan video
 }
 
-// ---------- teks penjelasan (/alur) ----------
+// ---------- tampilan pesan (bersih, singkat, sedikit emoji) ----------
+// Semua teks yang dilihat pengguna ada di bagian ini: /alur, progres, penjelasan kegagalan, dan HASIL PENELUSURAN.
 
-export const TRACE_INFO_TEXT = `🧭 <b>ALUR PENELUSURAN PRESET ALIGHT MOTION</b>
+const LINE = '━━━━━━━━━━━━━━━'
+const R_OK = '✅'
+const R_NO = '❌'
+const R_WARN = '⚠️'
+const R_SKIP = '➖'
 
-<b>01 · PENELUSURAN PROFIL TIKTOK</b>
-<blockquote>Sistem mengenali kreator pemilik video, membaca bio dan tautan di profilnya, lalu membuka tautan itu (termasuk halaman link-in-bio seperti Linktree, Lynk.id, atau Beacons, dan link pendek).
-
-Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator.</blockquote>
-
-<b>02 · PENELUSURAN SALURAN WHATSAPP</b>
-<blockquote>Setelah tautan saluran ditemukan, sistem mencatat nama dan deskripsi publiknya sebagai sumber pencarian preset.</blockquote>
-
-<b>03 · PENCOCOKAN VIDEO</b>
-<blockquote>Sistem mencari postingan kreator yang sama dengan video TikTok yang kamu kirim. Penilaian memakai beberapa petunjuk sekaligus: kemiripan gambar, caption, judul audio, waktu terbit, dan identitas kreator.
-
-Kesamaan lagu saja tidak cukup, karena banyak video memakai lagu yang sama. Hasilnya diberi skor kecocokan.
-
-<i>Postingan Saluran WhatsApp dibaca lewat pembaca khusus ZFinder yang mengikuti saluran kreator. Saluran yang baru terdeteksi butuh beberapa menit untuk disinkronkan. Kalau belum tersedia, pencocokan memakai sumber publik lain milik kreator (misalnya Channel Telegram), atau tahap ini dilewati.</i></blockquote>
-
-<b>04 · PENEMUAN PRESET ALIGHT MOTION</b>
-<blockquote>Dari postingan yang cocok, sistem mengambil link preset Alight Motion, membuang duplikat dan link yang tidak terkait, lalu memeriksa apakah link-nya bisa dibuka. Link yang mati tidak ditampilkan.</blockquote>
-
-<b>LANGSUNG KE PROFIL</b>
-Mau melewati pencarian video? Kirim <code>/telusuri @username</code> atau tempel link profil TikTok kreatornya.
-
-<b>HASIL AKHIR</b>
-ZFinder menampilkan hanya preset yang berkaitan dengan video yang kamu cari. Kalau tidak ada yang cocok, kamu akan diberi tahu, bukan diberi tebakan.
-
-<i>Catatan: keberhasilan bergantung pada tautan di bio TikTok, akses publik ke postingan kreator, dan apakah kreator benar-benar membagikan link preset.</i>
-
-<b>ZFinder — Preset Finder</b>
-<i>Simple Search. Smart Discovery. Easy Access.</i>`
+export const TRACE_INFO_TEXT = [
+  '🧭 <b>ALUR PENELUSURAN</b>',
+  LINE,
+  '👤 <b>1 · Profil TikTok</b>',
+  '    ╰ Baca bio dan tautan kreator (Linktree, Lynk.id, link pendek).',
+  '',
+  '📢 <b>2 · Saluran WhatsApp</b>',
+  '    ╰ Cari tautan saluran, catat nama dan deskripsinya.',
+  '',
+  '🎯 <b>3 · Cocokkan Video</b>',
+  '    ╰ Cek gambar, caption, audio, waktu, dan kreator. Lagu yang sama saja tidak cukup. Hasil diberi skor.',
+  '',
+  '🎞 <b>4 · Temukan Preset</b>',
+  '    ╰ Ambil link Alight Motion dari postingan yang cocok, buang duplikat dan link mati.',
+  '',
+  '⚡ <b>Langsung ke profil</b>',
+  '    ╰ Kirim <code>/telusuri @username</code> atau tempel link profil TikTok.',
+  LINE,
+  '💡 Kalau tidak ada yang cocok, kamu diberi tahu, bukan ditebak.',
+  '',
+  '<b>ZFinder</b> · <i>Simple Search. Smart Discovery. Easy Access.</i>',
+].join('\n')
 
 // ---------- tampilan progres ----------
 
@@ -146,40 +145,153 @@ const ICON: Record<StepState, string> = { wait: '⬜', run: '⏳', done: '✅', 
 
 export function renderTraceProgress(handleName: string, s: StepState[], manual = false): string {
   const st = (i: number): StepState => s[i] ?? 'wait'
-  return (
-    '🧭 <b>Menelusuri sumber preset</b>\n' +
-    (manual
-      ? `ZFinder menelusuri profil <b>@${escapeHtml(handleName)}</b> langsung.\n\n`
-      : `Video tidak mencantumkan preset, jadi ZFinder menelusuri profil <b>@${escapeHtml(handleName)}</b>.\n\n`) +
-    `${ICON[st(0)]} 01 · Profil TikTok\n` +
-    `${ICON[st(1)]} 02 · Saluran WhatsApp\n` +
-    `${ICON[st(2)]} 03 · Pencocokan video\n` +
-    `${ICON[st(3)]} 04 · Penemuan preset`
-  )
+  return [
+    '🧭 <b>MENELUSURI PRESET</b>',
+    LINE,
+    `👤 <b>@${escapeHtml(handleName)}</b>  ·  ${manual ? 'Telusuri langsung' : 'Dari video'}`,
+    '',
+    `${ICON[st(0)]} Profil TikTok`,
+    `${ICON[st(1)]} Saluran WhatsApp`,
+    `${ICON[st(2)]} Cocokkan video`,
+    `${ICON[st(3)]} Temukan preset`,
+  ].join('\n')
 }
 
-// Penjelasan kegagalan untuk pengguna (satu kalimat tiap kondisi).
+// Penjelasan kegagalan untuk pengguna (satu-dua kalimat tiap kondisi).
 export function describeFailure(code: FailureCode, handleName?: string): string {
   const who = handleName ? `<b>@${escapeHtml(handleName)}</b>` : 'kreator'
   switch (code) {
     case 'profile-unreadable':
-      return `Profil TikTok ${who} tidak bisa dibaca (akun privat atau tidak ada, atau TikTok memblokir permintaan dari server bot).`
+      return `Profil ${who} tidak bisa dibaca (privat, tidak ada, atau TikTok memblokir server).`
     case 'bio-no-link':
-      return `Bio profil ${who} tidak mencantumkan tautan, jadi tidak ada jejak ke Saluran WhatsApp.`
+      return `Bio ${who} tidak punya tautan, jadi tidak ada jejak ke Saluran WhatsApp.`
     case 'bio-link-unreachable':
-      return `Tautan di bio ${who} tidak bisa dibuka dari server (diblokir, atau isinya baru muncul lewat JavaScript). Coba buka lewat tombol di bawah.`
+      return `Tautan bio ${who} tidak bisa dibuka dari server. Coba buka lewat tombol di bawah.`
     case 'channel-not-found':
-      return `Tautan di bio ${who} sudah diperiksa, tapi tidak ada tautan Saluran WhatsApp di dalamnya.`
+      return `Tautan bio ${who} sudah dicek, tapi tidak ada Saluran WhatsApp di dalamnya.`
     case 'posts-inaccessible':
-      return 'Saluran ditemukan, tapi postingannya belum tersedia di ZFinder. Kalau saluran ini baru terdeteksi, pembaca saluran perlu beberapa menit untuk menyinkronkannya, jadi coba lagi sebentar lagi. Atau buka saluran lewat tombol di bawah untuk melihat postingannya langsung.'
+      return 'Saluran ditemukan, tapi postingannya belum tersedia. Saluran baru butuh beberapa menit untuk disinkronkan, coba lagi sebentar lagi.'
     case 'no-match':
-      return 'Postingan kreator berhasil dibaca, tapi tidak ada yang cocok dengan video ini. Preset untuk video ini belum berhasil ditemukan.'
+      return 'Postingan kreator terbaca, tapi tidak ada yang cocok dengan video ini.'
     case 'match-no-preset':
-      return 'Postingan yang cocok ditemukan, tapi tidak memuat link preset Alight Motion secara langsung. Postingan hanya menautkan halaman lain milik kreator (misalnya halaman unduhan), jadi buka lewat tombol di bawah.'
+      return 'Postingan cocok, tapi hanya menautkan halaman lain milik kreator (mis. halaman unduhan). Buka lewat tombol di bawah.'
     case 'preset-unreachable':
-      return 'Link preset ditemukan, tapi tidak bisa dibuka (kemungkinan sudah dihapus pemiliknya).'
+      return 'Link preset ditemukan, tapi tidak bisa dibuka (kemungkinan sudah dihapus).'
   }
 }
+
+// ---------- HASIL PENELUSURAN ----------
+
+const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s)
+
+// Jumlah pengikut dari deskripsi publik saluran ("Saluran • 11 rb pengikut • ...").
+function followersOf(desc?: string): string | undefined {
+  const m = desc?.match(/([\d.,]+\s*(?:rb|jt|k|m)?)\s*pengikut/i)
+  return m ? m[1].replace(/\s+/g, ' ').trim() : undefined
+}
+
+function dateOf(ms?: number): string | undefined {
+  if (!ms) return undefined
+  return new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })
+}
+
+export function renderTraceResult(handleName: string, r: TraceResult): string {
+  const s = r.status
+  const out: string[] = []
+
+  out.push('🔎 <b>HASIL PENELUSURAN</b>')
+  out.push(LINE)
+  out.push(r.video ? `🎬 TikTok  ·  👤 <b>@${escapeHtml(handleName)}</b>` : `👤 <b>@${escapeHtml(handleName)}</b>  ·  Telusuri langsung`)
+  out.push('')
+
+  // 01 · Profil
+  const profileLine =
+    r.profile === 'ok'
+      ? `${R_OK} Terbaca`
+      : r.via === 'caption'
+        ? `${R_WARN} Tidak terbaca, pakai deskripsi video`
+        : `${R_NO} Tidak terbaca`
+  const bioLine =
+    s.bioLink === 'opened' ? 'tautan bio terbuka' : s.bioLink === 'failed' ? 'tautan bio gagal dibuka' : r.profile === 'ok' ? 'tanpa tautan bio' : ''
+  out.push(`👤 <b>Profil</b>  ${profileLine}`)
+  if (bioLine) out.push(`    ╰ 🔗 ${bioLine}`)
+
+  // 02 · Saluran WhatsApp
+  if (r.channelUrl) {
+    const name = r.channelName ? cut(escapeHtml(r.channelName), 36) : 'Saluran WhatsApp'
+    const fol = followersOf(r.channelDescription)
+    out.push(`📢 <b>Saluran</b>  ${R_OK} ${name}`)
+    if (fol) out.push(`    ╰ 👥 ${escapeHtml(fol)} pengikut`)
+  } else {
+    out.push(`📢 <b>Saluran</b>  ${r.profile === 'ok' || r.via === 'caption' ? R_NO + ' Tidak ditemukan' : R_SKIP + ' Dilewati'}`)
+  }
+
+  // 03 · Pencocokan video
+  if (!r.video) {
+    out.push(`🎯 <b>Video</b>  ${R_SKIP} Dilewati`)
+  } else if (s.posts === 'inaccessible') {
+    out.push(`🎯 <b>Video</b>  ${R_NO} Postingan belum tersedia`)
+  } else if (s.posts === 'read' && r.match) {
+    const m = r.match
+    const label =
+      m.level === 'exact'
+        ? `${R_OK} Cocok pasti`
+        : m.level === 'confident'
+          ? `${R_OK} Cocok · ${Math.round(m.score * 100)}%`
+          : `${R_WARN} Mungkin cocok · ${Math.round(m.score * 100)}%`
+    out.push(`🎯 <b>Video</b>  ${label}`)
+    const bits: string[] = []
+    const d = dateOf(m.postedAt)
+    if (d) bits.push(`📅 ${d}`)
+    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : '✈️ Telegram')
+    if (bits.length > 0) out.push(`    ╰ ${bits.join('  ·  ')}`)
+    if (m.ambiguous) out.push(`    ╰ ${R_WARN} Ada postingan lain yang mirip`)
+  } else if (s.posts === 'read') {
+    out.push(`🎯 <b>Video</b>  ${R_NO} Tidak ada yang cocok`)
+    if (r.postsSource) out.push(`    ╰ 📄 ${r.postsSource.count} postingan dicek`)
+  } else {
+    out.push(`🎯 <b>Video</b>  ${R_SKIP} Dilewati`)
+  }
+
+  // 04 · Preset
+  const alive = r.presets.filter((p) => p.state === 'alive')
+  const unknown = r.presets.filter((p) => p.state === 'unknown')
+  if (r.presets.length > 0) {
+    out.push(`🎞 <b>Preset</b>  ${alive.length > 0 ? R_OK : R_WARN} ${r.presets.length} link ditemukan`)
+    r.presets.slice(0, 4).forEach((p, i) => {
+      const mark = p.state === 'alive' ? '🟢' : '🟡'
+      const note = p.origin === 'creator' ? ' <i>(dari halaman kreator)</i>' : ''
+      out.push(`    ╰ ${mark} <a href="${escapeHtml(p.url)}">Preset ${i + 1}</a>${note}`)
+    })
+    if (unknown.length > 0) out.push('    ╰ 🟡 = belum bisa dipastikan aktif')
+  } else if (s.preset === 'skipped') {
+    out.push(`🎞 <b>Preset</b>  ${R_SKIP} Dilewati`)
+  } else {
+    out.push(`🎞 <b>Preset</b>  ${R_NO} Tidak ada link langsung`)
+  }
+  if (r.deadPresets > 0) out.push(`    ╰ 🗑 ${r.deadPresets} link mati disembunyikan`)
+  if (r.unmatchedPresets.length > 0) out.push(`    ╰ ${R_WARN} ${r.unmatchedPresets.length} link di halaman kreator belum tentu untuk video ini`)
+
+  // Catatan akhir
+  out.push('')
+  out.push(LINE)
+  if (r.failure) out.push(`💡 ${describeFailure(r.failure, handleName)}`)
+  else if (alive.length > 0) out.push('✨ Preset siap dipakai.')
+  out.push('<i>Hasil bergantung pada bio TikTok dan postingan publik kreator.</i>')
+
+  return out.join('\n')
+}
+
+// Label tombol yang seragam dan singkat (opsional dipakai di pembuat keyboard).
+export const TRACE_BUTTONS = {
+  video: '▶️ Video',
+  profile: '👤 Profil',
+  channel: '📢 Saluran',
+  post: '📌 Postingan',
+  bio: '🔗 Link Bio',
+  rescan: '🧭 Telusuri Profil',
+  info: 'ℹ️ Alur',
+} as const
 
 // ---------- host yang dikenal ----------
 
