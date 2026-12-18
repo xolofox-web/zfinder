@@ -1148,6 +1148,16 @@ const urlOk = (u: string) => {
   }
 }
 
+// "host/path" singkat untuk daftar tautan yang diperiksa.
+function shortUrl(u: string): string {
+  try {
+    const x = new URL(u)
+    return `${x.hostname.replace(/^www\./, '')}${x.pathname !== '/' ? x.pathname : ''}`.slice(0, 45)
+  } catch {
+    return u.slice(0, 45)
+  }
+}
+
 function linkLabel(u: string): string {
   try {
     const x = new URL(u)
@@ -1245,8 +1255,16 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     msg = `${notFound}\n\n🔎 Profil TikTok <b>@${escapeHtml(name)}</b> tidak bisa dibaca (akun privat atau tidak ada, atau TikTok memblokir permintaan dari server bot), jadi penelusuran dihentikan.`
   } else if (!result.channelUrl) {
     msg = hasOther
-      ? `${notFound}\n\n🔎 Profil <b>@${escapeHtml(name)}</b> sudah ditelusuri dan tidak ada tautan Saluran WhatsApp. Tapi kreator mencantumkan tautan lain di bawah, mungkin berisi presetnya.`
+      ? `${notFound}\n\n🔎 Profil <b>@${escapeHtml(name)}</b> sudah ditelusuri, tapi tidak ada tautan Saluran WhatsApp di tautan yang bisa dibuka. Tautan milik kreator ada di bawah, mungkin berisi presetnya.`
       : `${notFound}\n\n🔎 Profil <b>@${escapeHtml(name)}</b> sudah ditelusuri, tapi tidak ada tautan di bionya.`
+    // Transparan: tampilkan halaman apa saja yang sudah dibuka bot.
+    if (result.checked.length > 0) {
+      const lines = result.checked.slice(0, 5).map((c) => `• ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
+      msg += `\n\n<b>Tautan yang diperiksa:</b>\n${lines.join('\n')}`
+      if (result.checked.some((c) => !c.ok)) {
+        msg += '\n<i>❌ = halaman tidak bisa dibuka dari server (diblokir, atau isinya baru muncul lewat JavaScript). Coba buka lewat tombol di bawah.</i>'
+      }
+    }
   } else {
     msg = `📡 <b>Saluran WhatsApp kreator ditemukan</b>, tapi tidak ada link preset di nama atau deskripsinya.\n<i>Postingan saluran hanya bisa dibuka lewat aplikasi WhatsApp, jadi tekan tombol di bawah untuk melihatnya langsung.</i>`
   }
