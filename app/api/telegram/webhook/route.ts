@@ -12,7 +12,11 @@ import {
   isValidHandle,
   parseProfileInput,
   profileFromUrl,
+  describeFailure,
+  videoInfoFromApi,
   type StepState,
+  type TraceResult,
+  type VideoInfo,
 } from '@/lib/trace'
 import { checkLink, filterAlive, splitLinks, type LinkCheck } from '@/lib/preset-health'
 import { broadcastTargets, runBroadcast, sendDraft, summaryText, type Draft } from '@/lib/broadcast'
@@ -1086,7 +1090,10 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
       )
     }
     // Tidak ada preset yang bisa dipakai: telusuri profil kreator -> Saluran WhatsApp.
-    await traceCreator(chatId, video.author, { hadDead: all.length > 0 }).catch(async (e) => {
+    await traceCreator(chatId, video.author, {
+      hadDead: all.length > 0,
+      video: videoInfoFromApi(video as unknown as Record<string, unknown>, videoUrl),
+    }).catch(async (e) => {
       console.error('[webhook] penelusuran gagal', e)
       await sendMessage(chatId, all.length > 0 ? '🔎 Penelusuran profil kreator gagal dijalankan.' : TRACE_NOT_FOUND).catch(
         () => undefined
@@ -1131,6 +1138,7 @@ const TRACE_INFO_BTN = { text: 'ℹ️ Alur penelusuran', callback_data: 'menu:a
 type TraceOpts = {
   manual?: boolean // dipicu pengguna langsung (/telusuri, link profil, tombol), bukan dari pencarian video
   hadDead?: boolean // video punya preset tapi semuanya mati / dilaporkan
+  video?: VideoInfo // video yang dicari: dipakai untuk mencocokkan postingan kreator
 }
 
 // Nama pengguna TikTok yang valid dari data video, atau undefined.
@@ -1200,21 +1208,25 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     return
   }
 
-  const states: StepState[] = ['wait', 'wait', 'wait']
+  const states: StepState[] = ['wait', 'wait', 'wait', 'wait']
   const statusId = await sendStatus(chatId, renderTraceProgress(name, states, !!opts.manual))
   let result: Awaited<ReturnType<typeof traceCreatorSource>> | null = null
   try {
-    result = await traceCreatorSource(name, async (step, state) => {
-      states[step - 1] = state
-      if (statusId) {
-        await tgCall('editMessageText', {
-          chat_id: chatId,
-          message_id: statusId,
-          text: renderTraceProgress(name, states, !!opts.manual),
-          parse_mode: 'HTML',
-        })
-      }
-    })
+    result = await traceCreatorSource(
+      name,
+      async (step, state) => {
+        states[step - 1] = state
+        if (statusId) {
+          await tgCall('editMessageText', {
+            chat_id: chatId,
+            message_id: statusId,
+            text: renderTraceProgress(name, states, !!opts.manual),
+            parse_mode: 'HTML',
+          })
+        }
+      },
+      opts.video
+    )
   } catch (e) {
     console.error('[webhook] penelusuran error', e)
   } finally {
@@ -1228,47 +1240,122 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     return
   }
 
-  // Tombol: Saluran WhatsApp, link di bio, dan link lain milik kreator.
-  const rows: Btn[][] = []
-  if (result.channelUrl) rows.push([{ text: '📡 Buka Saluran WhatsApp', url: result.channelUrl }])
-  if (result.bioLink && urlOk(result.bioLink)) rows.push([{ text: '🔗 Link di bio', url: result.bioLink }])
-  for (const l of result.extra.filter(urlOk).slice(0, 4)) rows.push([{ text: linkLabel(l), url: l }])
-  rows.push([TRACE_INFO_BTN])
+  const videoUrl = opts.video?.url
+  const rows = traceButtons(name, result, videoUrl)
+  const report = renderTraceReport(name, result, videoUrl, !!opts.manual)
 
-  // Link preset Alight Motion yang terbaca dari link-in-bio / saluran
-  const presetLinks = splitLinks(result.links.join('\n')).preset.slice(0, MAX_PRESETS)
+  // Hanya preset yang terbukti berkaitan dengan video (atau, pada penelusuran manual, milik kreator) yang ditampilkan.
+  const presetLinks = result.presets.map((p) => p.url).slice(0, 3)
   if (presetLinks.length > 0) {
     store.incr('trace_ok').catch(() => undefined)
-    const via = result.channelName ? ` (${escapeHtml(result.channelName)})` : ''
-    await sendTraceMessage(
-      chatId,
-      `🎯 <b>Preset ditemukan lewat sumber kreator</b>\nDitemukan dari penelusuran profil <b>@${escapeHtml(name)}</b>${via}.${TRACE_NOTE}`,
-      rows
-    )
+    await sendTraceMessage(chatId, report + TRACE_NOTE, rows)
     await checkPresetLinks(chatId, presetLinks.join('\n'))
     return
   }
+  const notFoundHead = opts.hadDead ? '🔎 Penelusuran profil kreator tidak menemukan preset pengganti.\n\n' : ''
+  await sendTraceMessage(chatId, notFoundHead + report + TRACE_NOTE, rows)
+}
 
-  const hasOther = !!result.bioLink || result.extra.length > 0
-  let msg: string
-  if (result.profile === 'unreadable') {
-    msg = `${notFound}\n\n🔎 Profil TikTok <b>@${escapeHtml(name)}</b> tidak bisa dibaca (akun privat atau tidak ada, atau TikTok memblokir permintaan dari server bot), jadi penelusuran dihentikan.`
-  } else if (!result.channelUrl) {
-    msg = hasOther
-      ? `${notFound}\n\n🔎 Profil <b>@${escapeHtml(name)}</b> sudah ditelusuri, tapi tidak ada tautan Saluran WhatsApp di tautan yang bisa dibuka. Tautan milik kreator ada di bawah, mungkin berisi presetnya.`
-      : `${notFound}\n\n🔎 Profil <b>@${escapeHtml(name)}</b> sudah ditelusuri, tapi tidak ada tautan di bionya.`
-    // Transparan: tampilkan halaman apa saja yang sudah dibuka bot.
-    if (result.checked.length > 0) {
-      const lines = result.checked.slice(0, 5).map((c) => `• ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
-      msg += `\n\n<b>Tautan yang diperiksa:</b>\n${lines.join('\n')}`
-      if (result.checked.some((c) => !c.ok)) {
-        msg += '\n<i>❌ = halaman tidak bisa dibuka dari server (diblokir, atau isinya baru muncul lewat JavaScript). Coba buka lewat tombol di bawah.</i>'
-      }
-    }
-  } else {
-    msg = `📡 <b>Saluran WhatsApp kreator ditemukan</b>, tapi tidak ada link preset di nama atau deskripsinya.\n<i>Postingan saluran hanya bisa dibuka lewat aplikasi WhatsApp, jadi tekan tombol di bawah untuk melihatnya langsung.</i>`
+const WIB = { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' } as const
+const VIA_LABEL: Record<string, string> = { tiktok: 'TikTok', tikwm: 'TikWM', reader: 'pembaca halaman', caption: 'deskripsi video' }
+
+// Tombol hasil penelusuran: video, profil, saluran, postingan, preset, tautan bio, dan alur.
+function traceButtons(name: string, r: TraceResult, videoUrl?: string): Btn[][] {
+  const rows: Btn[][] = []
+  const pair = (...b: (Btn | null)[]) => {
+    const row = b.filter((x): x is Btn => !!x)
+    if (row.length > 0) rows.push(row)
   }
-  await sendTraceMessage(chatId, msg + TRACE_NOTE, rows)
+  const link = (text: string, url?: string): Btn | null => (url && urlOk(url) ? { text, url } : null)
+  pair(link('▶️ Buka Video TikTok', videoUrl), link('👤 Buka Profil Kreator', `https://www.tiktok.com/@${name}`))
+  pair(link('📡 Buka Saluran WhatsApp', r.channelUrl), link('💬 Buka Postingan Terkait', r.match?.postUrl))
+  pair(link('🎯 Buka Preset Alight Motion', r.presets[0]?.url))
+  pair(link('🔗 Link di bio', r.bioLink))
+  for (const l of r.extra.filter(urlOk).slice(0, 2)) rows.push([{ text: linkLabel(l), url: l }])
+  rows.push([TRACE_INFO_BTN])
+  return rows
+}
+
+// Ringkasan status tiap tahap + alasan kalau belum berhasil.
+function renderTraceReport(name: string, r: TraceResult, videoUrl: string | undefined, manual: boolean): string {
+  const s = r.status
+  const L: string[] = []
+  L.push(r.presets.length > 0 ? '🎯 <b>HASIL PENELUSURAN PRESET</b>' : '🔎 <b>HASIL PENELUSURAN</b>')
+  L.push('')
+  if (videoUrl) L.push(`🎬 <b>Video:</b> ${urlOk(videoUrl) ? `<a href="${escapeHtml(videoUrl)}">TikTok</a>` : 'TikTok'}`)
+  L.push(`👤 <b>Kreator:</b> @${escapeHtml(name)}`)
+  L.push('')
+
+  // 01
+  const prof =
+    s.profile === 'ok'
+      ? `✅ Terbaca${r.via ? ` (via ${VIA_LABEL[r.via] ?? r.via})` : ''}`
+      : r.via === 'caption'
+        ? '⚠️ Tidak terbaca, memakai deskripsi video'
+        : '❌ Tidak dapat dibaca'
+  const bio =
+    s.bio === 'unknown'
+      ? ''
+      : s.bioLink === 'none'
+        ? s.bio === 'links'
+          ? '\n   🔗 Tautan bio: ada, tapi bukan halaman yang bisa dibuka'
+          : '\n   🔗 Tautan bio: tidak ada'
+        : `\n   🔗 Tautan bio: ${r.bioLink ? `<code>${escapeHtml(shortUrl(r.bioLink))}</code>` : 'ada'} ${s.bioLink === 'opened' ? '✅' : '❌ tidak bisa dibuka'}`
+  L.push(`<b>01 · Profil TikTok</b>\n   ${prof}${bio}`)
+
+  // 02
+  if (r.channelUrl) {
+    L.push(`<b>02 · Saluran WhatsApp</b>\n   ✅ ${r.channelName ? escapeHtml(r.channelName) : 'Ditemukan'}`)
+    if (r.channelDescription) L.push(`   📝 <i>${escapeHtml(r.channelDescription.slice(0, 100))}</i>`)
+  } else {
+    L.push(`<b>02 · Saluran WhatsApp</b>\n   ❌ Tidak ditemukan`)
+  }
+
+  // 03
+  let match: string
+  if (manual || !r.video) match = '➖ Tidak dijalankan (penelusuran profil langsung)'
+  else if (s.posts !== 'read') match = '❌ Postingan tidak dapat dibaca secara publik'
+  else if (r.match) {
+    const pct = Math.round(r.match.score * 100)
+    match =
+      r.match.level === 'exact'
+        ? `✅ Cocok · ID video tertulis di postingan`
+        : r.match.level === 'confident'
+          ? `✅ Cocok · skor ${pct}%`
+          : `🟡 Kemungkinan cocok · skor ${pct}%${r.match.ambiguous ? ' (ada postingan lain yang mirip)' : ''}`
+    const when = r.match.postedAt ? `${new Date(r.match.postedAt).toLocaleDateString('id-ID', WIB)} · ` : ''
+    if (r.match.postText) match += `\n   📝 ${when}<i>${escapeHtml(r.match.postText)}</i>`
+  } else match = '❌ Tidak ada video yang cocok'
+  if (r.postsSource) match += `\n   📡 Sumber postingan: Channel Telegram kreator (${r.postsSource.count} postingan dibaca)`
+  L.push(`<b>03 · Pencocokan video</b>\n   ${match}`)
+
+  // 04
+  const n = r.presets.length
+  const preset =
+    s.preset === 'found'
+      ? `✅ ${n} link ditemukan`
+      : s.preset === 'unverified'
+        ? `🟡 ${n} link ditemukan, aktif atau tidaknya belum bisa dipastikan`
+        : s.preset === 'dead'
+          ? '❌ Link ditemukan tapi tidak dapat dibuka'
+          : s.preset === 'none'
+            ? '❌ Postingan tidak memuat link preset'
+            : '➖ Belum dijalankan'
+  L.push(`<b>04 · Preset Alight Motion</b>\n   ${preset}`)
+  if (r.deadPresets > 0 && n > 0) L.push(`   🧹 <i>${r.deadPresets} link mati disembunyikan</i>`)
+
+  if (r.match?.level === 'possible' && n > 0) {
+    L.push('\n⚠️ <i>Kecocokan belum pasti. Pastikan preset di bawah sesuai dengan videonya.</i>')
+  }
+  if (r.failure && n === 0) L.push(`\n💡 ${describeFailure(r.failure, name)}`)
+  if (r.video && n === 0 && r.unmatchedPresets.length > 0) {
+    L.push(`\nℹ️ <i>Ada ${r.unmatchedPresets.length} link preset di halaman kreator, tapi tidak terbukti cocok dengan video ini, jadi tidak ditampilkan sebagai hasil. Buka lewat tombol di bawah untuk memeriksanya sendiri.</i>`)
+  }
+  if (r.checked.length > 0 && r.failure === 'bio-link-unreachable') {
+    const lines = r.checked.slice(0, 5).map((c) => `• ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
+    L.push(`\n<b>Tautan yang diperiksa:</b>\n${lines.join('\n')}`)
+  }
+  return L.join('\n')
 }
 
 // Admin: jalankan penelusuran dan tampilkan catatan teknis tiap langkah.
@@ -1286,6 +1373,7 @@ async function traceDebug(chatId: number, arg: string) {
     `🛠 <b>Debug penelusuran @${escapeHtml(name)}</b> (${secs} dtk)`,
     `Profil: <b>${r.profile}</b>${r.via ? ` · via ${r.via}` : ''}`,
     ...r.diag.map((d) => `• ${escapeHtml(d)}`),
+    `Status: ${escapeHtml(JSON.stringify(r.status))}${r.failure ? ` · failure: ${r.failure}` : ''}`,
     `Link terbaca: ${r.links.length} · link preset Alight: ${presetCount}`,
   ]
   await sendMessage(chatId, lines.join('\n'))
