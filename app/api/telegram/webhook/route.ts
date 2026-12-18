@@ -3,6 +3,8 @@ import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
 import { makeQrPng } from '@/lib/qr'
+import { guardVideoUrl } from '@/lib/link-guard'
+import { DONATE_TEXT, donateKeyboard, withDonate } from '@/lib/donate'
 import { checkLink, filterAlive, splitLinks, type LinkCheck } from '@/lib/preset-health'
 import { broadcastTargets, runBroadcast, sendDraft, summaryText, type Draft } from '@/lib/broadcast'
 import {
@@ -53,6 +55,9 @@ Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakann
 
 ✅ <b>CEK LINK PRESET</b>\nPunya link preset Alight Motion dan ingin tahu masih aktif atau sudah mati? Tempel saja linknya ke sini atau pakai /cek.\n\n⭐ <b>FAVORIT, RIWAYAT &amp; POPULER</b>
 Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau Riwayat, atau lihat yang sedang ramai di Populer. Punya masukan? Kirim /saran.
+
+💖 <b>DUKUNG ZFINDER</b>
+ZFinder gratis dipakai. Kalau terbantu, kamu bisa berdonasi lewat /donasi. Sifatnya sukarela.
 
 ⚙️ <b>INFORMASI TAMBAHAN</b>
 <blockquote>🟢 Sesi aktif selama digunakan.
@@ -125,6 +130,9 @@ const MENU_INLINE = {
     ],
   ],
 }
+
+// Menu + tombol donasi (hanya dipakai di pesan bantuan, supaya tidak mengganggu).
+const HELP_INLINE = withDonate(MENU_INLINE)
 
 // Tombol ikon versi lama (keyboard di bawah kolom ketik).
 const LEGACY_ICONS = ['🔗', '🔎', '❓']
@@ -475,7 +483,7 @@ async function handleMenuAction(chatId: number, data?: string) {
       reply_markup: { force_reply: true, input_field_placeholder: 'Judul lagu…' },
     })
   } else if (data === 'menu:help') {
-    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
+    await sendMessage(chatId, BOT_HELP, { reply_markup: HELP_INLINE })
   } else if (data === 'menu:check') {
     await sendMessage(chatId, `${CHECK_PROMPT}\n<i>Contoh: https://alightcreative.com/am/share/…</i>`, {
       reply_markup: { force_reply: true, input_field_placeholder: 'Link preset…' },
@@ -626,7 +634,13 @@ async function handleMessage(
   }
 
   if (cmd === '/help') {
-    await sendMessage(chatId, BOT_HELP, { reply_markup: MENU_INLINE })
+    await sendMessage(chatId, BOT_HELP, { reply_markup: HELP_INLINE })
+    return
+  }
+
+  // Donasi (sukarela) lewat website
+  if (cmd === '/donasi' || cmd === '/donate' || cmd === '/traktir') {
+    await sendMessage(chatId, DONATE_TEXT, { reply_markup: donateKeyboard() })
     return
   }
 
@@ -636,8 +650,16 @@ async function handleMessage(
       return
     }
     const lk = splitLinks(text)
-    if (lk.preset.length > 0 && lk.other.length === 0) await checkPresetLinks(chatId, text)
-    else await doFind(base, chatId, url)
+    if (lk.preset.length > 0 && lk.other.length === 0) {
+      await checkPresetLinks(chatId, text)
+    } else {
+      const g = guardVideoUrl(text)
+      if (!g.ok) {
+        await sendMessage(chatId, g.message, { reply_markup: MENU_INLINE })
+        return
+      }
+      await doFind(base, chatId, g.url)
+    }
     return
   }
 
@@ -658,7 +680,12 @@ async function handleMessage(
       // Link preset Alight Motion (bukan link video): cek apakah masih aktif
       await checkPresetLinks(chatId, text)
     } else if (url) {
-      await doFind(base, chatId, url)
+      const g = guardVideoUrl(text)
+      if (!g.ok) {
+        await sendMessage(chatId, g.message, { reply_markup: MENU_INLINE })
+        return
+      }
+      await doFind(base, chatId, g.url)
     } else {
       await sendMessage(chatId, '🔗 Kirim link video TikTok / Instagram, atau tekan tombol di bawah.', {
         reply_markup: MENU_INLINE,
