@@ -5,7 +5,7 @@
 // ditampilkan supaya tidak ada preset bagus yang salah disembunyikan.
 import * as store from '@/lib/bot-store'
 
-const ALIGHT_HOST = /(^|\.)alightcreative\.com$|(^|\.)alightmotion\.com$/i
+const ALIGHT_HOST = /(^|\.)alightcreative\.com$|(^|\.)alightmotion\.com$|(^|\.)alight\.link$/i
 
 export type LinkCheck = {
   url: string
