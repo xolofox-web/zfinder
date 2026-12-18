@@ -175,7 +175,7 @@ export function describeFailure(code: FailureCode, handleName?: string): string 
     case 'no-match':
       return 'Postingan kreator berhasil dibaca, tapi tidak ada yang cocok dengan video ini. Preset untuk video ini belum berhasil ditemukan.'
     case 'match-no-preset':
-      return 'Postingan yang cocok ditemukan, tapi tidak memuat link preset Alight Motion.'
+      return 'Postingan yang cocok ditemukan, tapi tidak memuat link preset Alight Motion secara langsung. Postingan hanya menautkan halaman lain milik kreator (misalnya halaman unduhan), jadi buka lewat tombol di bawah.'
     case 'preset-unreachable':
       return 'Link preset ditemukan, tapi tidak bisa dibuka (kemungkinan sudah dihapus pemiliknya).'
   }
@@ -1223,7 +1223,29 @@ export async function traceCreatorSource(
   await progress(4, 'run')
   const cands: { url: string; origin: PresetCandidate['origin'] }[] = []
   if (matchedPost) {
-    for (const u of extractPresetUrls(matchedPost).preset) cands.push({ url: u, origin: 'post' })
+    const found = extractPresetUrls(matchedPost)
+    for (const u of found.preset) cands.push({ url: u, origin: 'post' })
+    // Postingan sering hanya menautkan halaman perantara milik kreator (mis. halaman unduhan), bukan link Alight Motion langsung.
+    const hops = found.other
+      .filter((l) => {
+        const h = hostOf(l)
+        return !!h && !isNoise(l) && !isNoCrawl(h) && !/(^|\.)(drive|docs)\.google\.com$/.test(h) && !telegramChannelName(l)
+      })
+      .slice(0, 3)
+    for (const l of hops) if (!result.extra.includes(l)) result.extra.unshift(l) // supaya tampil sebagai tombol
+    if (cands.length === 0 && hops.length > 0 && Date.now() < deadline - 5000) {
+      await Promise.all(
+        hops.map(async (u) => {
+          const pg = await fetchPage(u, () => true, { ms: 4500 })
+          diag.push(`Halaman tautan di postingan ${hostOf(u)}: ${pg.text ? 'OK' : `gagal (${pg.note})`}`)
+          if (!pg.text) return
+          const links = [...new Set([...collectLinks(pg.text), ...pageLinks(pg.text, u)])]
+          const pu = splitLinks(links.join('\n')).preset
+          diag.push(`  link preset ditemukan di halaman itu: ${pu.length}`)
+          for (const x of pu) cands.push({ url: x, origin: 'post' })
+        })
+      )
+    }
   } else if (!video) {
     for (const p of creatorPosts.slice(0, 6)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator' })
     for (const u of splitLinks(src.links.join('\n')).preset) cands.push({ url: u, origin: 'creator' })
