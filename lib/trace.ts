@@ -28,6 +28,7 @@ export type TraceResult = {
   channelName?: string
   links: string[] // semua link yang terbaca (untuk dicari link preset-nya)
   extra: string[] // link lain milik kreator yang layak ditampilkan ke pengguna
+  checked: { url: string; ok: boolean }[] // halaman yang dibuka saat penelusuran, dan apakah berhasil dibuka
   diag: string[] // catatan teknis tiap langkah (untuk admin / debugging)
 }
 
@@ -165,6 +166,12 @@ async function fetchPage(
       if (!res.ok) {
         res.body?.cancel().catch(() => undefined)
         return { text: null, status: res.status, note: `HTTP ${res.status}` }
+      }
+      // Hanya halaman teks (HTML / JSON); file biner (gambar, apk, zip, dll) tidak dibaca.
+      const ct = res.headers.get('content-type') || ''
+      if (ct && !/text\/|json|xml|html/i.test(ct)) {
+        res.body?.cancel().catch(() => undefined)
+        return { text: null, status: res.status, note: `bukan halaman teks (${ct.split(';')[0]})` }
       }
       return { text: (await res.text()).slice(0, MAX_BYTES), status: res.status, note: 'ok' }
     } catch (e) {
@@ -308,10 +315,12 @@ export function parseReaderText(text: string): { ok: boolean; signature?: string
 }
 
 // Cari tautan Saluran WhatsApp di teks mana pun; hasilnya dinormalkan.
+const CHANNEL_RE = /(?:https?:\/\/)?(?:www\.)?(?:whatsapp\.com|wa\.me)\/channel\/([A-Za-z0-9_-]{10,60})/i
+
 export function findChannel(text: string): string | undefined {
-  const m = decodeEntities(text).match(
-    /(?:https?:\/\/)?(?:www\.)?(?:whatsapp\.com|wa\.me)\/channel\/([A-Za-z0-9_-]{10,60})/i
-  )
+  const t = decodeEntities(text)
+  // Juga bentuk ter-encode di dalam parameter URL: whatsapp.com%2Fchannel%2FXXXX
+  const m = t.match(CHANNEL_RE) ?? t.replace(/%2F/gi, '/').replace(/%3A/gi, ':').match(CHANNEL_RE)
   return m ? `https://www.whatsapp.com/channel/${m[1]}` : undefined
 }
 
@@ -357,6 +366,43 @@ export function collectLinks(raw: string): string[] {
     if (out.size >= 60) break
   }
   return [...out]
+}
+
+// Semua tautan <a href> (termasuk yang relatif) dan meta-refresh di sebuah halaman.
+export function pageLinks(html: string, base: string): string[] {
+  const out: string[] = []
+  const push = (raw: string) => {
+    try {
+      const u = new URL(decodeEntities(raw).trim(), base)
+      if (u.protocol === 'https:' || u.protocol === 'http:') out.push(u.toString())
+    } catch {
+      /* abaikan */
+    }
+  }
+  for (const m of html.matchAll(/<a\b[^>]*?\bhref\s*=\s*["']([^"'#][^"']*)["']/gi)) push(m[1])
+  for (const m of html.matchAll(/<meta[^>]+http-equiv=["']refresh["'][^>]+content=["'][^"']*url=([^"']+)["']/gi)) push(m[1])
+  return out
+}
+
+// Situs besar yang tidak berguna dibuka dari server (butuh login / JavaScript berat).
+const NO_CRAWL = [
+  ...TIKTOK_SKIP, 'instagram.com', 'facebook.com', 'fb.com', 'fb.me', 'youtube.com', 'youtu.be',
+  'twitter.com', 'x.com', 'spotify.com', 'pinterest.com', 'play.google.com', 'apps.apple.com',
+  'shopee.co.id', 'tokopedia.com', 'whatsapp.com', 'wa.me',
+]
+const isNoCrawl = (h: string) => NO_CRAWL.some((d) => h === d || h.endsWith('.' + d))
+
+// Channel Telegram publik punya pratinjau web berisi postingannya: t.me/nama -> t.me/s/nama
+function telegramPreview(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (u.hostname.toLowerCase() !== 't.me') return null
+    const name = u.pathname.split('/').filter(Boolean)[0]
+    if (!name || name === 's' || name.startsWith('+') || name === 'joinchat') return null
+    return `https://t.me/s/${name}`
+  } catch {
+    return null
+  }
 }
 
 function metaContent(html: string, prop: string): string | undefined {
@@ -452,7 +498,7 @@ export async function traceCreatorSource(
     await progress(1, 'fail')
     await progress(2, 'skip')
     await progress(3, 'skip')
-    return { profile: 'unreadable', links, extra, diag }
+    return { profile: 'unreadable', links, extra, checked: [], diag }
   }
   await progress(1, 'done')
 
@@ -477,20 +523,36 @@ export async function traceCreatorSource(
 
   let channelUrl = findChannel(`${bioLink ?? ''} ${bio ?? ''}`)
 
-  for (const seed of seeds.slice(0, 6)) {
-    if (channelUrl) break
+  // Buka tautan di profil (apa pun hostnya, hanya https & situs publik), cari tautan Saluran WhatsApp,
+  // dan kumpulkan semua link di dalamnya. Dari tiap halaman, tautan yang tampak relevan (link pendek,
+  // link-in-bio, atau yang bertuliskan saluran / WhatsApp / preset) dibuka satu tingkat lagi.
+  const checked: { url: string; ok: boolean }[] = []
+  const seen = new Set<string>()
+  const queue: { url: string; depth: number }[] = seeds.map((url) => ({ url, depth: 0 }))
+  let opened = 0
+  while (queue.length > 0 && !channelUrl && opened < 6) {
     if (Date.now() > deadline) {
       diag.push('Waktu penelusuran habis sebelum semua tautan diperiksa')
       break
     }
-    let url = seed
+    const item = queue.shift()!
+    let url = item.url
     let host = hostOf(url)
+    if (!host || seen.has(url)) continue
+    seen.add(url)
+    if (isNoCrawl(host)) {
+      addExtra([url], bioLink)
+      continue
+    }
 
     // Link pendek: ikuti redirect-nya untuk tahu tujuan akhir.
     if (isShort(host)) {
       const fin = await resolveRedirects(url)
       diag.push(`Link pendek ${host}: ${fin ? `menuju ${hostOf(fin)}` : 'redirect gagal diikuti'}`)
-      if (!fin) continue
+      if (!fin) {
+        checked.push({ url, ok: false })
+        continue
+      }
       url = fin
       host = hostOf(fin)
       add([fin])
@@ -499,23 +561,45 @@ export async function traceCreatorSource(
         channelUrl = ch
         break
       }
-    }
-
-    // Halaman link-in-bio (Linktree dst): buka dan cari saluran di dalamnya.
-    if (isHub(host)) {
-      const hub = await fetchPage(url, isHub, { hops: 1 })
-      if (!hub.text) {
-        diag.push(`Halaman link-in-bio ${host}: gagal (${hub.note})`)
+      if (seen.has(url) || isNoCrawl(host)) {
+        addExtra([url], bioLink)
         continue
       }
-      diag.push(`Halaman link-in-bio ${host}: OK`)
-      const found = collectLinks(hub.text)
-      add(found)
-      addExtra(found, bioLink)
-      channelUrl = findChannel(hub.text)
-    } else {
-      // Host lain (situs pribadi dsb): tidak dibuka, hanya ditampilkan.
-      addExtra([url], bioLink)
+      seen.add(url)
+    }
+
+    // Buka halamannya (channel Telegram publik lewat pratinjau webnya).
+    const target = telegramPreview(url) ?? url
+    const pg = await fetchPage(target, () => true)
+    opened++
+    checked.push({ url, ok: !!pg.text })
+    diag.push(`Buka ${host}: ${pg.text ? 'OK' : `gagal (${pg.note})`}`)
+    addExtra([url], bioLink)
+    if (!pg.text) continue
+
+    const found = [...new Set([...collectLinks(pg.text), ...pageLinks(pg.text, target)])]
+    add(found)
+    addExtra(found, bioLink)
+    const ch = findChannel(pg.text)
+    if (ch) {
+      channelUrl = ch
+      break
+    }
+
+    // Satu tingkat lagi: tautan yang tampak mengarah ke saluran / preset.
+    if (item.depth < 1) {
+      const rank = (l: string): number => {
+        const h = hostOf(l)
+        if (!h || h === host || seen.has(l) || isNoise(l) || isNoCrawl(h)) return 0
+        if (isShort(h) || isHub(h)) return 2
+        return /channel|saluran|whatsapp|(?:^|[\/._-])(?:wa|sl)(?:$|[\/._-])|preset|join/i.test(l) ? 1 : 0
+      }
+      found
+        .map((l) => ({ l, r: rank(l) }))
+        .filter((x) => x.r > 0)
+        .sort((x, y) => y.r - x.r)
+        .slice(0, 3)
+        .forEach((x) => queue.push({ url: x.l, depth: item.depth + 1 }))
     }
   }
 
@@ -523,7 +607,7 @@ export async function traceCreatorSource(
     diag.push('Saluran WhatsApp: tidak ditemukan di bio / link-in-bio')
     await progress(2, 'fail')
     await progress(3, 'skip')
-    return { profile: 'ok', via: prof.via, bio, bioLink, links, extra, diag }
+    return { profile: 'ok', via: prof.via, bio, bioLink, links, extra, checked, diag }
   }
   diag.push(`Saluran WhatsApp: ${channelUrl}`)
   await progress(2, 'done')
@@ -534,7 +618,7 @@ export async function traceCreatorSource(
   if (!page.text) {
     diag.push(`Halaman saluran: gagal (${page.note})`)
     await progress(3, 'fail')
-    return { profile: 'ok', via: prof.via, bio, bioLink, channelUrl, links, extra, diag }
+    return { profile: 'ok', via: prof.via, bio, bioLink, channelUrl, links, extra, checked, diag }
   }
   const channelName = metaContent(page.text, 'og:title')
   const desc = metaContent(page.text, 'og:description')
@@ -544,5 +628,5 @@ export async function traceCreatorSource(
   addExtra(descLinks, bioLink)
   await progress(3, 'done')
 
-  return { profile: 'ok', via: prof.via, bio, bioLink, channelUrl, channelName, links, extra, diag }
+  return { profile: 'ok', via: prof.via, bio, bioLink, channelUrl, channelName, links, extra, checked, diag }
 }
