@@ -1271,6 +1271,7 @@ function traceButtons(name: string, r: TraceResult, videoUrl?: string): Btn[][] 
   const link = (text: string, url?: string): Btn | null => (url && urlOk(url) ? { text, url } : null)
   pair(link('▶️ Video', videoUrl), link('👤 Profil', `https://www.tiktok.com/@${name}`))
   pair(link('📢 Saluran', r.channelUrl), link('📌 Postingan', r.match?.postUrl))
+  if (r.postsSource?.kind === 'youtube') pair(link('▶️ Channel YouTube', r.postsSource.url))
   pair(link('🎞 Buka Preset', r.presets[0]?.url))
   pair(link('🔗 Link Bio', r.bioLink))
   for (const l of r.extra.filter(urlOk).slice(0, 2)) rows.push([{ text: linkLabel(l), url: l }])
@@ -1322,6 +1323,8 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
     L.push(`📢 <b>Saluran</b>  ✅ ${r.channelName ? cutText(escapeHtml(r.channelName), 36) : 'Ditemukan'}`)
     const fol = traceFollowers(r.channelDescription)
     if (fol) L.push(`    ╰ 👥 ${escapeHtml(fol)} pengikut`)
+  } else if (r.postsSource) {
+    L.push(`📢 <b>Sumber</b>  ✅ ${r.postsSource.kind === 'youtube' ? 'Channel YouTube' : 'Channel Telegram'}`)
   } else {
     L.push(`📢 <b>Saluran</b>  ${s.profile === 'ok' || r.via === 'caption' ? '❌ Tidak ditemukan' : '➖ Dilewati'}`)
   }
@@ -1340,7 +1343,10 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
     )
     const bits: string[] = []
     if (m.postedAt) bits.push(`📅 ${new Date(m.postedAt).toLocaleDateString('id-ID', WIB)}`)
-    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : '✈️ Telegram')
+    if (r.postsSource) {
+      const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube' } as const
+      bits.push(SRC[r.postsSource.kind])
+    }
     if (bits.length > 0) L.push(`    ╰ ${bits.join('  ·  ')}`)
     if (m.ambiguous) L.push('    ╰ ⚠️ Ada postingan lain yang mirip')
   } else {
