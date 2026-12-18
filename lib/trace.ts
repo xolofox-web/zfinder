@@ -100,7 +100,7 @@ export type TraceResult = {
   video?: VideoInfo // video yang dicari (kosong pada penelusuran manual /telusuri)
   status: TraceStatus
   failure?: FailureCode // alasan utama kalau belum ada preset yang terverifikasi
-  postsSource?: { kind: 'telegram' | 'whatsapp'; url: string; count: number }
+  postsSource?: { kind: 'telegram' | 'whatsapp' | 'youtube'; url: string; count: number }
   match?: TraceMatchInfo
   presets: PresetCandidate[] // hasil utama (sudah dedupe & divalidasi); mati tidak ikut
   deadPresets: number // jumlah URL preset yang ditemukan tapi tidak dapat diakses
@@ -243,7 +243,7 @@ export function renderTraceResult(handleName: string, r: TraceResult): string {
     const bits: string[] = []
     const d = dateOf(m.postedAt)
     if (d) bits.push(`📅 ${d}`)
-    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : '✈️ Telegram')
+    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : r.postsSource.kind === 'youtube' ? '▶️ YouTube' : '✈️ Telegram')
     if (bits.length > 0) out.push(`    ╰ ${bits.join('  ·  ')}`)
     if (m.ambiguous) out.push(`    ╰ ${R_WARN} Ada postingan lain yang mirip`)
   } else if (s.posts === 'read') {
