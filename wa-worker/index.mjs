@@ -16,6 +16,8 @@ const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, WA_PHONE } = process.env
 const POLL_MIN = Math.max(1, Number(process.env.POLL_MIN ?? 3)) // jeda baca ulang tiap saluran (menit)
 const FETCH_COUNT = Math.max(5, Math.min(Number(process.env.FETCH_COUNT ?? 30), 100)) // postingan per pembacaan
 const RETRY_ERROR_MIN = 10
+const ACTIVE_DAYS = Math.max(1, Number(process.env.ACTIVE_DAYS ?? 14)) // saluran yang tidak diminta bot selama ini berhenti dipantau
+const TICK_SEC = Math.max(2, Number(process.env.TICK_SEC ?? 3)) // jeda cek saluran baru (detik)
 
 if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
   console.error('SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY wajib diisi di .env')
@@ -162,10 +164,12 @@ async function tick() {
   if (!online || ticking) return
   ticking = true
   try {
-    const { data: rows, error } = await sb.from('wa_channels').select('code,jid,status,last_tried_at,last_synced_at')
+    const { data: rows, error } = await sb.from('wa_channels').select('code,jid,status,last_tried_at,last_synced_at,requested_at')
     if (error) throw new Error(error.message)
     const now = Date.now()
-    for (const r of rows ?? []) {
+    // Saluran baru (pending) diproses lebih dulu supaya bot tidak menunggu lama.
+    const list = [...(rows ?? [])].sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1))
+    for (const r of list) {
       if (!online) break
       try {
         if (r.jid) jidToCode.set(r.jid, r.code)
@@ -173,6 +177,8 @@ async function tick() {
           await activate(r)
         } else if (r.status === 'error') {
           if (now - Date.parse(r.last_tried_at ?? 0) >= RETRY_ERROR_MIN * 60_000) await activate(r)
+        } else if (now - Date.parse(r.requested_at ?? 0) > ACTIVE_DAYS * 86_400_000) {
+          // tidak ada yang meminta saluran ini lagi: lewati (hemat baterai & kuota)
         } else if (now - Date.parse(r.last_synced_at ?? 0) >= POLL_MIN * 60_000) {
           const n = await pollChannel(r.code, r.jid)
           log(`saluran ${r.code}: ${n} postingan dibaca`)
@@ -180,7 +186,7 @@ async function tick() {
       } catch (e) {
         await markError(r.code, e)
       }
-      await sleep(1500) // pelan-pelan antar saluran
+      if (r.status !== 'pending') await sleep(1500) // pelan-pelan antar saluran (saluran baru langsung)
     }
   } catch (e) {
     log('tick gagal:', e?.message ?? e)
@@ -232,7 +238,7 @@ async function connect() {
     if (connection === 'open') {
       online = true
       log('tersambung ke WhatsApp')
-      if (!timer) timer = setInterval(tick, 30_000)
+      if (!timer) timer = setInterval(tick, TICK_SEC * 1000)
       tick()
     }
     if (connection === 'close') {
