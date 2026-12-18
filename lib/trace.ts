@@ -32,6 +32,7 @@ import {
   canonicalUrl,
   extractPresetUrls,
   matchPosts,
+  videoIdFromUrl,
   snippet,
   type ChannelPost,
   type MatchOutcome,
@@ -618,6 +619,86 @@ const creatorCache = new TtlCache<CreatorSource>()
 const postsCache = new TtlCache<ChannelPost[]>()
 const resultCache = new TtlCache<TraceResult>()
 
+// ---------- ID video dari link pendek TikTok (vt.tiktok.com/XXXX) ----------
+// Postingan kreator hampir selalu memuat link pendek, yang tidak memuat ID video. Redirect-nya diikuti
+// (hanya header Location, isinya tidak dibaca) untuk mendapat ID aslinya, supaya bisa dicocokkan PASTI dengan video yang dicari.
+
+const TT_SHORT = /https?:\/\/(?:vt|vm)\.tiktok\.com\/[A-Za-z0-9_-]+\/?|https?:\/\/(?:www\.)?tiktok\.com\/t\/[A-Za-z0-9_-]+\/?/gi
+const ttIdCache = new TtlCache<string | null>(2000)
+
+async function tiktokIdFromShort(url: string): Promise<string | null> {
+  const key = canonicalUrl(url)
+  const hit = ttIdCache.get(key)
+  if (hit !== undefined) return hit
+  let current = url
+  let id: string | null = null
+  let conclusive = false
+  for (let hop = 0; hop < 4; hop++) {
+    let u: URL
+    try {
+      u = new URL(current)
+    } catch {
+      conclusive = true
+      break
+    }
+    const h = u.hostname.toLowerCase()
+    if (u.protocol !== 'https:' || !isTikTok(h)) {
+      conclusive = true
+      break
+    }
+    const direct = videoIdFromUrl(u.toString())
+    if (direct) {
+      id = direct
+      conclusive = true
+      break
+    }
+    try {
+      const res = await fetch(u.toString(), {
+        headers: { 'User-Agent': UA },
+        redirect: 'manual',
+        signal: AbortSignal.timeout(4000),
+        cache: 'no-store',
+      })
+      res.body?.cancel().catch(() => undefined)
+      const loc = res.headers.get('location')
+      if (res.status >= 300 && res.status < 400 && loc) {
+        current = new URL(loc, u).toString()
+        continue
+      }
+      conclusive = true
+      break
+    } catch {
+      break // gangguan sementara: jangan di-cache
+    }
+  }
+  if (id || conclusive) ttIdCache.set(key, id, id ? 7 * 24 * HOUR : 30 * MIN)
+  return id
+}
+
+// Tambahkan link video lengkap (berisi ID) ke postingan yang memuat link pendek TikTok.
+async function enrichPosts(posts: ChannelPost[], budgetMs: number, diag: string[]): Promise<ChannelPost[]> {
+  const shortsOf = (p: ChannelPost) => [...new Set([...(p.text.match(TT_SHORT) ?? []), ...p.links.filter((l) => new RegExp(TT_SHORT.source, 'i').test(l))])]
+  const recent = [...posts].sort((a, b) => (b.postedAt ?? 0) - (a.postedAt ?? 0)).slice(0, 40)
+  const urls = [...new Set(recent.flatMap(shortsOf))].slice(0, 30)
+  if (urls.length === 0) return posts
+  const resolved = new Map<string, string | null>()
+  await withTimeout<unknown>(
+    Promise.all(urls.map(async (u) => resolved.set(u, await tiktokIdFromShort(u).catch(() => null)))),
+    Math.max(1500, budgetMs),
+    undefined
+  )
+  const got = [...resolved.values()].filter(Boolean).length
+  diag.push(`Link pendek TikTok di postingan: ${urls.length} · ID terbaca: ${got}`)
+  if (got === 0) return posts
+  return posts.map((p) => {
+    const extra = shortsOf(p)
+      .map((u) => resolved.get(u))
+      .filter((id): id is string => !!id)
+      .map((id) => `https://www.tiktok.com/video/${id}`)
+    return extra.length > 0 ? { ...p, links: [...new Set([...p.links, ...extra])] } : p
+  })
+}
+
 function withTimeout<T>(p: Promise<T>, ms: number, fallback: T): Promise<T> {
   return new Promise<T>((resolve) => {
     const t = setTimeout(() => resolve(fallback), ms)
@@ -985,6 +1066,11 @@ export async function traceCreatorSource(
   video?: VideoInfo
 ): Promise<TraceResult> {
   const t0 = Date.now()
+  // Link video yang dikirim pengguna juga sering berupa link pendek: ambil ID aslinya.
+  if (video && !video.id) {
+    const id = await withTimeout(tiktokIdFromShort(video.url).catch(() => null), 5000, null)
+    if (id) video = { ...video, id }
+  }
   // Batas total (webhook Vercel dibatasi 60 dtk, sebagian sudah terpakai untuk mencari video).
   const deadline = t0 + 30_000
   const vkey = video ? (video.id ?? canonicalUrl(video.url)) : 'manual'
@@ -1081,7 +1167,8 @@ export async function traceCreatorSource(
       await progress(3, 'fail')
     } else {
       status.posts = 'read'
-      const outcome: MatchOutcome = await matchPosts(video, posts, { deadline: deadline - 500, trust: src.channelUrl ? 1 : 0.9 })
+      const enriched = await enrichPosts(posts, Math.min(6000, deadline - Date.now() - 4000), diag)
+      const outcome: MatchOutcome = await matchPosts(video, enriched, { deadline: deadline - 500, trust: src.channelUrl ? 1 : 0.9 })
       diag.push(
         `Pencocokan: ${outcome.postsChecked} postingan · visual ${outcome.visualUsed ? 'dipakai' : 'tidak dipakai'} · hasil ${outcome.level}` +
           (outcome.best ? ` (${Math.round(outcome.best.score * 100)}%)` : '') +
