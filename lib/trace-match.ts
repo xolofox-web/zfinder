@@ -27,6 +27,7 @@ export type ChannelPost = {
   text: string
   links: string[] // tautan yang tertulis pada postingan ini saja
   thumbUrl?: string
+  thumbHash?: string // dHash 64-bit (16 hex) yang sudah dihitung sumbernya; dipakai kalau tidak ada thumbUrl
   postedAt?: number // epoch ms
   hasVideo?: boolean
 }
@@ -409,14 +410,18 @@ export async function matchPosts(video: VideoInfo, posts: ChannelPost[], o: Matc
   const remaining = o.deadline - Date.now()
   if (video.coverUrl && remaining > 3500) {
     const cands = rows
-      .filter((r) => r.post.thumbUrl && r.level !== 'exact')
+      .filter((r) => (r.post.thumbUrl || r.post.thumbHash) && r.level !== 'exact')
       .sort((a, b) => b.score - a.score)
       .slice(0, o.maxVisual ?? 5)
     if (cands.length > 0) {
       const ms = Math.min(3500, remaining - 500)
       const [vh, hs] = await Promise.all([
         imageHash(video.coverUrl, ms),
-        Promise.all(cands.map((c) => imageHash(c.post.thumbUrl!, ms))),
+        Promise.all(
+          cands.map((c) =>
+            c.post.thumbHash ? Promise.resolve(c.post.thumbHash) : c.post.thumbUrl ? imageHash(c.post.thumbUrl, ms) : Promise.resolve(null)
+          )
+        ),
       ])
       if (vh) {
         cands.forEach((c, i) => {

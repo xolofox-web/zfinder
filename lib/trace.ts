@@ -8,20 +8,24 @@
 //                             yang dicari (skor kecocokan, lihat lib/trace-match.ts)
 //   04 Penemuan preset     -> ambil URL preset dari postingan yang cocok, validasi, buang duplikat
 //
-// Hanya membaca halaman PUBLIK. Tidak login, tidak memakai akun, tidak menembus akses terbatas.
+// Profil TikTok, bio, dan link-in-bio hanya dibaca dari halaman PUBLIK. Postingan Saluran WhatsApp dibaca oleh
+// worker terpisah (wa-worker/, jalan di HP Android lewat Termux, memakai nomor WhatsApp khusus yang mengikuti
+// saluran) dan disimpan di Supabase. File ini hanya MEMBACA hasilnya (lib/trace-store.ts).
 //
 // Catatan penting:
 // - TikTok sering memblokir permintaan dari server (IP datacenter). Karena itu profil dibaca
 //   dengan beberapa cara berurutan: (a) halaman TikTok langsung, (b) layanan TikWM,
 //   (c) pembaca halaman r.jina.ai. Cara pertama yang berhasil dipakai.
-// - Isi POSTINGAN Saluran WhatsApp tidak tampil di halaman publik (hanya di aplikasi WhatsApp, dan tidak ada
-//   API resmi untuk membacanya). Yang bisa dibaca otomatis hanya nama dan deskripsi saluran. Supaya pencocokan
-//   tetap mungkin, postingan dibaca dari sumber publik lain milik kreator yang tertaut di bio / link-in-bio,
-//   saat ini: pratinjau web Channel Telegram publik (t.me/s/...). Kalau sumber seperti itu tidak ada,
+// - Isi POSTINGAN Saluran WhatsApp tidak tampil di halaman publik dan tidak ada API resmi untuk membacanya.
+//   Karena itu wa-worker mengikuti saluran dengan nomor khusus dan menyimpan postingannya ke tabel
+//   wa_channel_posts. Saluran yang baru ditemukan didaftarkan otomatis ke wa_channels (status 'pending') dan
+//   diproses worker dalam hitungan menit. Selama postingan belum ada, pencocokan memakai sumber publik lain
+//   milik kreator (pratinjau web Channel Telegram, t.me/s/...) kalau ada. Kalau tidak ada sama sekali,
 //   pencocokan dilewati dan pengguna diberi tahu apa adanya, tanpa menebak.
 // - Hasil di-cache di memori instance (profil 6 jam, postingan 30 menit, hasil akhir 30 menit; kegagalan 10 menit).
 import { escapeHtml } from '@/lib/telegram'
 import { checkLink, splitLinks, type LinkCheck } from '@/lib/preset-health'
+import { readWhatsAppPosts } from '@/lib/trace-store'
 import {
   UA,
   isPublicHost,
@@ -95,7 +99,7 @@ export type TraceResult = {
   video?: VideoInfo // video yang dicari (kosong pada penelusuran manual /telusuri)
   status: TraceStatus
   failure?: FailureCode // alasan utama kalau belum ada preset yang terverifikasi
-  postsSource?: { kind: 'telegram'; url: string; count: number }
+  postsSource?: { kind: 'telegram' | 'whatsapp'; url: string; count: number }
   match?: TraceMatchInfo
   presets: PresetCandidate[] // hasil utama (sudah dedupe & divalidasi); mati tidak ikut
   deadPresets: number // jumlah URL preset yang ditemukan tapi tidak dapat diakses
@@ -119,7 +123,7 @@ Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator.</
 
 Kesamaan lagu saja tidak cukup, karena banyak video memakai lagu yang sama. Hasilnya diberi skor kecocokan.
 
-<i>Isi postingan Saluran WhatsApp tidak tampil di halaman publik. Jadi pencocokan memakai sumber publik lain milik kreator yang tertaut di bio (misalnya Channel Telegram). Kalau tidak ada, tahap ini dilewati.</i></blockquote>
+<i>Postingan Saluran WhatsApp dibaca lewat pembaca khusus ZFinder yang mengikuti saluran kreator. Saluran yang baru terdeteksi butuh beberapa menit untuk disinkronkan. Kalau belum tersedia, pencocokan memakai sumber publik lain milik kreator (misalnya Channel Telegram), atau tahap ini dilewati.</i></blockquote>
 
 <b>04 · PENEMUAN PRESET ALIGHT MOTION</b>
 <blockquote>Dari postingan yang cocok, sistem mengambil link preset Alight Motion, membuang duplikat dan link yang tidak terkait, lalu memeriksa apakah link-nya bisa dibuka. Link yang mati tidak ditampilkan.</blockquote>
@@ -166,7 +170,7 @@ export function describeFailure(code: FailureCode, handleName?: string): string 
     case 'channel-not-found':
       return `Tautan di bio ${who} sudah diperiksa, tapi tidak ada tautan Saluran WhatsApp di dalamnya.`
     case 'posts-inaccessible':
-      return 'Saluran ditemukan, tapi postingannya tidak bisa dibaca secara publik. Postingan Saluran WhatsApp hanya tampil di aplikasi WhatsApp, jadi buka saluran lewat tombol di bawah untuk melihatnya langsung.'
+      return 'Saluran ditemukan, tapi postingannya belum tersedia di ZFinder. Kalau saluran ini baru terdeteksi, pembaca saluran perlu beberapa menit untuk menyinkronkannya, jadi coba lagi sebentar lagi. Atau buka saluran lewat tombol di bawah untuk melihat postingannya langsung.'
     case 'no-match':
       return 'Postingan kreator berhasil dibaca, tapi tidak ada yang cocok dengan video ini. Preset untuk video ini belum berhasil ditemukan.'
     case 'match-no-preset':
@@ -1037,21 +1041,35 @@ export async function traceCreatorSource(
   // 03 · Pencocokan video
   let matchedPost: ChannelPost | undefined
   let creatorPosts: ChannelPost[] = []
+  let failTtl = 10 * MIN // lama hasil gagal di-cache; dipendekkan kalau saluran baru menunggu worker
   if (video) {
     await progress(3, 'run')
     const posts: ChannelPost[] = []
-    for (const tg of src.telegram) {
-      if (Date.now() > deadline - 4500) break
-      const got = await readTelegramPosts(tg, video, deadline, diag)
-      if (got.length > 0 && !result.postsSource) result.postsSource = { kind: 'telegram', url: `https://t.me/s/${tg}`, count: got.length }
-      posts.push(...got)
-      if (posts.length > 0) break // satu sumber yang terbaca sudah cukup
+    // Sumber utama: postingan Saluran WhatsApp yang disimpan wa-worker di Supabase.
+    if (src.channelUrl && Date.now() < deadline - 4500) {
+      const wa = await readWhatsAppPosts(src.channelUrl, { limit: 60 })
+      diag.push(`Postingan Saluran WhatsApp (Supabase): ${wa.note}`)
+      if (wa.state === 'registered' || wa.state === 'pending') failTtl = MIN
+      if (wa.posts.length > 0) {
+        result.postsSource = { kind: 'whatsapp', url: src.channelUrl, count: wa.posts.length }
+        posts.push(...wa.posts)
+      }
+    }
+    // Cadangan: sumber publik lain milik kreator (Channel Telegram).
+    if (posts.length === 0) {
+      for (const tg of src.telegram) {
+        if (Date.now() > deadline - 4500) break
+        const got = await readTelegramPosts(tg, video, deadline, diag)
+        if (got.length > 0 && !result.postsSource) result.postsSource = { kind: 'telegram', url: `https://t.me/s/${tg}`, count: got.length }
+        posts.push(...got)
+        if (posts.length > 0) break // satu sumber yang terbaca sudah cukup
+      }
     }
     if (posts.length === 0) {
       status.posts = 'inaccessible'
       diag.push(
         src.channelUrl
-          ? 'Postingan: Saluran WhatsApp tidak menampilkan postingan secara publik dan tidak ada sumber publik lain yang terbaca'
+          ? 'Postingan: belum ada postingan Saluran WhatsApp di Supabase dan tidak ada sumber publik lain yang terbaca'
           : 'Postingan: tidak ada sumber yang bisa dibaca'
       )
       await progress(3, 'fail')
@@ -1089,10 +1107,21 @@ export async function traceCreatorSource(
   } else {
     await progress(3, 'skip')
     // Penelusuran manual: tanpa video, postingan terbaru dibaca hanya untuk mencari link preset kreator.
-    for (const tg of src.telegram) {
-      if (Date.now() > deadline - 4500) break
-      creatorPosts.push(...(await readTelegramPosts(tg, undefined, deadline, diag, 1)))
-      if (creatorPosts.length > 0) break
+    if (src.channelUrl && Date.now() < deadline - 4500) {
+      const wa = await readWhatsAppPosts(src.channelUrl, { limit: 10 })
+      diag.push(`Postingan Saluran WhatsApp (Supabase): ${wa.note}`)
+      if (wa.state === 'registered' || wa.state === 'pending') failTtl = MIN
+      if (wa.posts.length > 0) {
+        result.postsSource = { kind: 'whatsapp', url: src.channelUrl, count: wa.posts.length }
+        creatorPosts.push(...wa.posts)
+      }
+    }
+    if (creatorPosts.length === 0) {
+      for (const tg of src.telegram) {
+        if (Date.now() > deadline - 4500) break
+        creatorPosts.push(...(await readTelegramPosts(tg, undefined, deadline, diag, 1)))
+        if (creatorPosts.length > 0) break
+      }
     }
     status.posts = creatorPosts.length > 0 ? 'read' : src.channelUrl || src.telegram.length > 0 ? 'inaccessible' : 'none'
   }
@@ -1121,7 +1150,7 @@ export async function traceCreatorSource(
   if (cands.length === 0) {
     status.preset = matchedPost ? 'none' : 'skipped'
     await progress(4, matchedPost ? 'fail' : 'skip')
-    return finish(10 * MIN)
+    return finish(failTtl)
   }
   const budget = Math.max(1500, Math.min(3500, deadline - Date.now() - 300))
   const checked = await validatePresets(cands, budget)
@@ -1130,7 +1159,7 @@ export async function traceCreatorSource(
   for (const p of checked) diag.push(`Validasi preset ${p.state}${p.httpStatus ? ` (HTTP ${p.httpStatus})` : ''}: ${canonicalUrl(p.url)}`)
   status.preset = result.presets.some((p) => p.state === 'alive') ? 'found' : result.presets.length > 0 ? 'unverified' : 'dead'
   await progress(4, result.presets.length > 0 ? 'done' : 'fail')
-  return finish(10 * MIN)
+  return finish(failTtl)
 }
 
 // Tanpa saluran / sumber postingan: hanya link preset yang terbaca di link-in-bio (penelusuran manual),
