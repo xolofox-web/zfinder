@@ -1,0 +1,17 @@
+{
+  "name": "zfinder-wa-worker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Pembaca Saluran WhatsApp untuk ZFinder (Baileys -> Supabase), dijalankan di Termux",
+  "scripts": {
+    "start": "node --env-file=.env index.mjs"
+  },
+  "engines": { "node": ">=20.6" },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.45.0",
+    "@whiskeysockets/baileys": "^6.7.9",
+    "jimp": "0.22.12",
+    "pino": "^9.0.0"
+  }
+}
