@@ -1002,7 +1002,7 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
 
   // Pesan status: cuma muncul kalau memang harus nunggu API luar (bukan dari cache),
   // supaya pengguna tau bot BENERAN sedang mencari, bukan macet.
-  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔍 Sedang mencari video & preset-nya, tunggu sebentar ya...')
+  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔍 Mencari video & preset…\n⏳ Mohon tunggu sebentar')
 
   // Pakai cache dulu supaya link yang sama tidak diambil ulang dari API.
   let found = cached
@@ -1015,14 +1015,14 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
   const { video, presets: all } = found
   const statusId = await statusIdP
   // Video sudah ketemu, tapi presetnya masih dicek hidup/mati -> ganti isi pesan statusnya.
-  editStatus(chatId, statusId, '📋 Video ketemu! Lagi mengecek status preset-nya...')
+  editStatus(chatId, statusId, '✅ Video ditemukan\n⏳ Mengecek status preset…')
 
   // 1) Info video langsung dikirim, tanpa menunggu pengecekan preset.
   const lines = [
     `🎬 <b>${escapeHtml(handle(video.author))}</b>`,
-    `👁 ${fmtNum(video.views)} · ❤️ ${fmtNum(video.likes)} · 💬 ${fmtNum(video.comments)}`,
+    `👁 ${fmtNum(video.views)}  ·  ❤️ ${fmtNum(video.likes)}  ·  💬 ${fmtNum(video.comments)}`,
   ]
-  if (video.musicTitle) lines.push(`🎵 ${escapeHtml(video.musicTitle)}`)
+  if (video.musicTitle) lines.push(`🎵 <i>${escapeHtml(video.musicTitle)}</i>`)
   // Hasil asli mau mulai dikirim -> pesan status dihapus di sini (bukan ditunggu).
   deleteStatus(chatId, statusId)
   const videoSent = sendVideoInfo(
@@ -1085,8 +1085,8 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
       await sendMessage(
         chatId,
         visible.length === 0
-          ? '⚠️ Semua preset untuk video ini sudah dilaporkan mati oleh pengguna lain.'
-          : '⚠️ Semua preset untuk video ini sudah tidak aktif (linknya mati).'
+          ? '⚠️ <b>Preset tidak tersedia</b>\n╰ Semua preset video ini dilaporkan mati oleh pengguna lain.'
+          : '⚠️ <b>Preset tidak tersedia</b>\n╰ Semua preset video ini sudah tidak aktif.'
       )
     }
     // Tidak ada preset yang bisa dipakai: telusuri profil kreator -> Saluran WhatsApp.
@@ -1095,7 +1095,7 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
       video: videoInfoFromApi(video as unknown as Record<string, unknown>, videoUrl),
     }).catch(async (e) => {
       console.error('[webhook] penelusuran gagal', e)
-      await sendMessage(chatId, all.length > 0 ? '🔎 Penelusuran profil kreator gagal dijalankan.' : TRACE_NOT_FOUND).catch(
+      await sendMessage(chatId, all.length > 0 ? '⚠️ Penelusuran profil kreator gagal dijalankan.' : TRACE_NOT_FOUND).catch(
         () => undefined
       )
     })
@@ -1116,11 +1116,11 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
 
   // Catatan penutup digabung jadi satu pesan (sebelumnya bisa sampai tiga pesan terpisah).
   const notes: string[] = []
-  if (failed > 0) notes.push(`⚠️ ${failed} preset gagal terkirim. Kirim ulang link videonya untuk mencoba lagi.`)
+  if (failed > 0) notes.push(`⚠️ ${failed} preset gagal terkirim.\n╰ Kirim ulang link videonya untuk mencoba lagi.`)
   if (presets.length > shown.length) {
-    notes.push(`… dan ${presets.length - shown.length} preset lainnya. Buka lewat website ZFinder untuk melihat semuanya.`)
+    notes.push(`➕ ${presets.length - shown.length} preset lainnya ada di website ZFinder.`)
   }
-  if (dead.length > 0) notes.push(`🧹 <i>${dead.length} preset yang linknya sudah mati disembunyikan otomatis.</i>`)
+  if (dead.length > 0) notes.push(`🧹 <i>${dead.length} preset mati disembunyikan.</i>`)
   if (notes.length > 0) await sendMessage(chatId, notes.join('\n\n')).catch(() => undefined)
 
   await Promise.all(side)
@@ -1128,10 +1128,12 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
 
 // ---------- penelusuran profil kreator -> Saluran WhatsApp ----------
 
-const TRACE_NOT_FOUND =
-  '❌ Preset tidak ditemukan untuk video ini.\n<i>Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya di deskripsi, komentar, atau sumber lain milik kreator.</i>'
+const LINE = '━━━━━━━━━━━━━━━'
 
-const TRACE_NOTE = '\n\n<i>Keberhasilan bergantung pada tautan di bio TikTok, akses ke Saluran WhatsApp, dan apakah kreator membagikan link preset.</i>'
+const TRACE_NOT_FOUND =
+  '❌ <b>Preset tidak ditemukan</b>\n╰ Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya (deskripsi, komentar, atau sumber lain milik kreator).'
+
+const TRACE_NOTE = `\n\n${LINE}\n<i>Hasil bergantung pada bio TikTok dan postingan publik kreator.</i>`
 
 const TRACE_INFO_BTN = { text: 'ℹ️ Alur penelusuran', callback_data: 'menu:alur' }
 
@@ -1187,9 +1189,9 @@ async function sendTraceMessage(chatId: number, text: string, rows: Btn[][]) {
 async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {}) {
   const name = traceHandle(author)
   const notFound = opts.hadDead
-    ? '🔎 Penelusuran profil kreator tidak menemukan preset pengganti.'
+    ? '🔎 <b>Tidak ada preset pengganti</b>\n╰ Penelusuran profil kreator tidak menemukan hasil.'
     : opts.manual
-      ? '❌ Belum ada preset yang ditemukan dari profil ini.'
+      ? '❌ <b>Belum ada preset</b>\n╰ Tidak ditemukan dari profil ini.'
       : TRACE_NOT_FOUND
   if (!name) {
     await sendMessage(chatId, opts.manual ? '⚠️ Nama pengguna TikTok tidak valid.' : notFound)
@@ -1202,7 +1204,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     if (opts.manual) {
       await sendMessage(
         chatId,
-        `⏳ Penelusuran <b>@${escapeHtml(name)}</b> masih berjalan atau baru saja selesai. Coba lagi sebentar lagi.`
+        `⏳ <b>@${escapeHtml(name)}</b> masih ditelusuri atau baru selesai.\n💡 Coba lagi sebentar lagi.`
       )
     }
     return
@@ -1252,7 +1254,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     await checkPresetLinks(chatId, presetLinks.join('\n'))
     return
   }
-  const notFoundHead = opts.hadDead ? '🔎 Penelusuran profil kreator tidak menemukan preset pengganti.\n\n' : ''
+  const notFoundHead = opts.hadDead ? '🔁 <i>Preset awal sudah mati, jadi profil kreator ditelusuri.</i>\n\n' : ''
   await sendTraceMessage(chatId, notFoundHead + report + TRACE_NOTE, rows)
 }
 
@@ -1267,93 +1269,110 @@ function traceButtons(name: string, r: TraceResult, videoUrl?: string): Btn[][] 
     if (row.length > 0) rows.push(row)
   }
   const link = (text: string, url?: string): Btn | null => (url && urlOk(url) ? { text, url } : null)
-  pair(link('▶️ Buka Video TikTok', videoUrl), link('👤 Buka Profil Kreator', `https://www.tiktok.com/@${name}`))
-  pair(link('📡 Buka Saluran WhatsApp', r.channelUrl), link('💬 Buka Postingan Terkait', r.match?.postUrl))
-  pair(link('🎯 Buka Preset Alight Motion', r.presets[0]?.url))
-  pair(link('🔗 Link di bio', r.bioLink))
+  pair(link('▶️ Video', videoUrl), link('👤 Profil', `https://www.tiktok.com/@${name}`))
+  pair(link('📢 Saluran', r.channelUrl), link('📌 Postingan', r.match?.postUrl))
+  pair(link('🎞 Buka Preset', r.presets[0]?.url))
+  pair(link('🔗 Link Bio', r.bioLink))
   for (const l of r.extra.filter(urlOk).slice(0, 2)) rows.push([{ text: linkLabel(l), url: l }])
   rows.push([TRACE_INFO_BTN])
   return rows
 }
 
 // Ringkasan status tiap tahap + alasan kalau belum berhasil.
+const cutText = (t: string, n: number) => (t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t)
+
+// Jumlah pengikut dari deskripsi publik saluran ("Saluran • 11 rb pengikut • ...").
+function traceFollowers(desc?: string): string | undefined {
+  const m = desc?.match(/([\d.,]+\s*(?:rb|jt|k|m)?)\s*pengikut/i)
+  return m ? m[1].replace(/\s+/g, ' ').trim() : undefined
+}
+
 function renderTraceReport(name: string, r: TraceResult, videoUrl: string | undefined, manual: boolean): string {
   const s = r.status
+  const n = r.presets.length
   const L: string[] = []
-  L.push(r.presets.length > 0 ? '🎯 <b>HASIL PENELUSURAN PRESET</b>' : '🔎 <b>HASIL PENELUSURAN</b>')
-  L.push('')
-  if (videoUrl) L.push(`🎬 <b>Video:</b> ${urlOk(videoUrl) ? `<a href="${escapeHtml(videoUrl)}">TikTok</a>` : 'TikTok'}`)
-  L.push(`👤 <b>Kreator:</b> @${escapeHtml(name)}`)
+  L.push(n > 0 ? '🎯 <b>PRESET DITEMUKAN</b>' : '🔎 <b>HASIL PENELUSURAN</b>')
+  L.push(LINE)
+  L.push(
+    videoUrl && urlOk(videoUrl)
+      ? `🎬 <a href="${escapeHtml(videoUrl)}">TikTok</a>  ·  👤 <b>@${escapeHtml(name)}</b>`
+      : `👤 <b>@${escapeHtml(name)}</b>`
+  )
   L.push('')
 
-  // 01
+  // 01 · Profil
   const prof =
     s.profile === 'ok'
-      ? `✅ Terbaca${r.via ? ` (via ${VIA_LABEL[r.via] ?? r.via})` : ''}`
+      ? `✅ Terbaca${r.via && r.via !== 'tiktok' ? ` (via ${VIA_LABEL[r.via] ?? r.via})` : ''}`
       : r.via === 'caption'
-        ? '⚠️ Tidak terbaca, memakai deskripsi video'
-        : '❌ Tidak dapat dibaca'
-  const bio =
-    s.bio === 'unknown'
-      ? ''
-      : s.bioLink === 'none'
-        ? s.bio === 'links'
-          ? '\n   🔗 Tautan bio: ada, tapi bukan halaman yang bisa dibuka'
-          : '\n   🔗 Tautan bio: tidak ada'
-        : `\n   🔗 Tautan bio: ${r.bioLink ? `<code>${escapeHtml(shortUrl(r.bioLink))}</code>` : 'ada'} ${s.bioLink === 'opened' ? '✅' : '❌ tidak bisa dibuka'}`
-  L.push(`<b>01 · Profil TikTok</b>\n   ${prof}${bio}`)
-
-  // 02
-  if (r.channelUrl) {
-    L.push(`<b>02 · Saluran WhatsApp</b>\n   ✅ ${r.channelName ? escapeHtml(r.channelName) : 'Ditemukan'}`)
-    if (r.channelDescription) L.push(`   📝 <i>${escapeHtml(r.channelDescription.slice(0, 100))}</i>`)
-  } else {
-    L.push(`<b>02 · Saluran WhatsApp</b>\n   ❌ Tidak ditemukan`)
+        ? '⚠️ Tidak terbaca, pakai deskripsi video'
+        : '❌ Tidak terbaca'
+  L.push(`👤 <b>Profil</b>  ${prof}`)
+  if (s.bio !== 'unknown') {
+    if (s.bioLink === 'none') {
+      L.push(`    ╰ 🔗 ${s.bio === 'links' ? 'tautan bio bukan halaman yang bisa dibuka' : 'tanpa tautan bio'}`)
+    } else {
+      const shownLink = r.bioLink ? `<code>${escapeHtml(shortUrl(r.bioLink))}</code>` : 'tautan bio'
+      L.push(`    ╰ 🔗 ${shownLink} ${s.bioLink === 'opened' ? '✅' : '❌ gagal dibuka'}`)
+    }
   }
 
-  // 03
-  let match: string
-  if (manual || !r.video) match = '➖ Tidak dijalankan (penelusuran profil langsung)'
-  else if (s.posts !== 'read') match = '❌ Postingan tidak dapat dibaca secara publik'
-  else if (r.match) {
-    const pct = Math.round(r.match.score * 100)
-    match =
-      r.match.level === 'exact'
-        ? `✅ Cocok · ID video tertulis di postingan`
-        : r.match.level === 'confident'
-          ? `✅ Cocok · skor ${pct}%`
-          : `🟡 Kemungkinan cocok · skor ${pct}%${r.match.ambiguous ? ' (ada postingan lain yang mirip)' : ''}`
-    const when = r.match.postedAt ? `${new Date(r.match.postedAt).toLocaleDateString('id-ID', WIB)} · ` : ''
-    if (r.match.postText) match += `\n   📝 ${when}<i>${escapeHtml(r.match.postText)}</i>`
-  } else match = '❌ Tidak ada video yang cocok'
-  if (r.postsSource) match += `\n   📡 Sumber postingan: Channel Telegram kreator (${r.postsSource.count} postingan dibaca)`
-  L.push(`<b>03 · Pencocokan video</b>\n   ${match}`)
+  // 02 · Saluran WhatsApp
+  if (r.channelUrl) {
+    L.push(`📢 <b>Saluran</b>  ✅ ${r.channelName ? cutText(escapeHtml(r.channelName), 36) : 'Ditemukan'}`)
+    const fol = traceFollowers(r.channelDescription)
+    if (fol) L.push(`    ╰ 👥 ${escapeHtml(fol)} pengikut`)
+  } else {
+    L.push(`📢 <b>Saluran</b>  ${s.profile === 'ok' || r.via === 'caption' ? '❌ Tidak ditemukan' : '➖ Dilewati'}`)
+  }
 
-  // 04
-  const n = r.presets.length
+  // 03 · Pencocokan video
+  if (manual || !r.video) {
+    L.push('🎯 <b>Video</b>  ➖ Dilewati')
+  } else if (s.posts !== 'read') {
+    L.push('🎯 <b>Video</b>  ❌ Postingan belum bisa dibaca')
+  } else if (r.match) {
+    const pct = Math.round(r.match.score * 100)
+    const m = r.match
+    L.push(
+      `🎯 <b>Video</b>  ` +
+        (m.level === 'exact' ? '✅ Cocok pasti' : m.level === 'confident' ? `✅ Cocok · ${pct}%` : `🟡 Mungkin cocok · ${pct}%`)
+    )
+    const bits: string[] = []
+    if (m.postedAt) bits.push(`📅 ${new Date(m.postedAt).toLocaleDateString('id-ID', WIB)}`)
+    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : '✈️ Telegram')
+    if (bits.length > 0) L.push(`    ╰ ${bits.join('  ·  ')}`)
+    if (m.ambiguous) L.push('    ╰ ⚠️ Ada postingan lain yang mirip')
+  } else {
+    L.push('🎯 <b>Video</b>  ❌ Tidak ada yang cocok')
+    if (r.postsSource) L.push(`    ╰ 📄 ${r.postsSource.count} postingan dicek`)
+  }
+
+  // 04 · Preset
   const preset =
     s.preset === 'found'
       ? `✅ ${n} link ditemukan`
       : s.preset === 'unverified'
-        ? `🟡 ${n} link ditemukan, aktif atau tidaknya belum bisa dipastikan`
+        ? `🟡 ${n} link ditemukan, belum pasti aktif`
         : s.preset === 'dead'
-          ? '❌ Link ditemukan tapi tidak dapat dibuka'
+          ? '❌ Link tidak bisa dibuka'
           : s.preset === 'none'
             ? '❌ Postingan tidak memuat link preset'
-            : '➖ Belum dijalankan'
-  L.push(`<b>04 · Preset Alight Motion</b>\n   ${preset}`)
-  if (r.deadPresets > 0 && n > 0) L.push(`   🧹 <i>${r.deadPresets} link mati disembunyikan</i>`)
+            : '➖ Dilewati'
+  L.push(`🎞 <b>Preset</b>  ${preset}`)
+  if (r.deadPresets > 0 && n > 0) L.push(`    ╰ 🧹 ${r.deadPresets} link mati disembunyikan`)
 
+  // Catatan
   if (r.match?.level === 'possible' && n > 0) {
-    L.push('\n⚠️ <i>Kecocokan belum pasti. Pastikan preset di bawah sesuai dengan videonya.</i>')
+    L.push('\n⚠️ <i>Kecocokan belum pasti. Pastikan preset sesuai dengan videonya.</i>')
   }
   if (r.failure && n === 0) L.push(`\n💡 ${describeFailure(r.failure, name)}`)
   if (r.video && n === 0 && r.unmatchedPresets.length > 0) {
-    L.push(`\nℹ️ <i>Ada ${r.unmatchedPresets.length} link preset di halaman kreator, tapi tidak terbukti cocok dengan video ini, jadi tidak ditampilkan sebagai hasil. Buka lewat tombol di bawah untuk memeriksanya sendiri.</i>`)
+    L.push(`\nℹ️ <i>Ada ${r.unmatchedPresets.length} link preset di halaman kreator, tapi tidak terbukti cocok dengan video ini. Periksa sendiri lewat tombol di bawah.</i>`)
   }
   if (r.checked.length > 0 && r.failure === 'bio-link-unreachable') {
-    const lines = r.checked.slice(0, 5).map((c) => `• ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
-    L.push(`\n<b>Tautan yang diperiksa:</b>\n${lines.join('\n')}`)
+    const lines = r.checked.slice(0, 5).map((c) => `    ╰ ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
+    L.push(`\n🔗 <b>Tautan yang diperiksa</b>\n${lines.join('\n')}`)
   }
   return L.join('\n')
 }
@@ -1414,11 +1433,11 @@ async function sendPreset(
   const who = handle(p.author || videoAuthor) + (p.source === 'Dari komentar' ? ' · Dari komentar' : '')
 
   const body = [
-    `<b>Preset ${n}/${total}</b>${badges.length ? '  ·  ' + escapeHtml(badges.join(' · ')) : ''}`,
-    escapeHtml(who),
-    `<code>${escapeHtml(p.url)}</code>`,
+    `🎞 <b>Preset ${n}/${total}</b>${badges.length ? '  ·  ' + escapeHtml(badges.join(' · ')) : ''}`,
+    `👤 ${escapeHtml(who)}`,
+    `🔗 <code>${escapeHtml(p.url)}</code>`,
     ...(reports >= store.REPORT_WARN
-      ? [`⚠️ <i>Dilaporkan mati ${reports} kali, mungkin sudah tidak bisa dipakai.</i>`]
+      ? [`⚠️ <i>Dilaporkan mati ${reports}x, mungkin sudah tidak aktif.</i>`]
       : []),
   ].join('\n')
 
@@ -1427,7 +1446,7 @@ async function sendPreset(
 
   // Tampilkan QR dari link preset di samping link-nya (dikirim sebagai foto + keterangan).
   // Kalau QR gagal dibuat / dikirim, jatuh kembali ke pesan teks seperti biasa.
-  const caption = `${body}\n\n📱 <i>Scan QR untuk membuka preset di perangkat lain.</i>`
+  const caption = `${body}\n\n📱 <i>Scan QR untuk buka di perangkat lain</i>`
   if (caption.length <= 1000) {
     const qr = await makeQrPng(p.url)
     if (qr) {
@@ -1449,13 +1468,14 @@ function renderSearchPage(query: string, items: SearchItem[], page: number, sid:
 
   const lines = items.slice(start, start + PAGE_SIZE).map((it, i) => {
     const title = escapeHtml(it.title.slice(0, 80))
-    return `${start + i + 1}. <a href="${escapeAttr(it.url)}">${title}</a>\n   ${escapeHtml(handle(it.author))} · ${escapeHtml(it.platform)}`
+    return `<b>${start + i + 1}.</b> <a href="${escapeAttr(it.url)}">${title}</a>\n    ╰ 👤 ${escapeHtml(handle(it.author))}  ·  ${escapeHtml(it.platform)}`
   })
 
   const text =
-    `<b>🔍 Hasil: ${escapeHtml(query)}</b> (${items.length})${pages > 1 ? ` · Hal ${cur + 1}/${pages}` : ''}\n\n` +
-    `${lines.join('\n\n')}\n\n` +
-    '<i>Salin link video yang kamu mau, lalu kirim ke sini untuk mengambil preset-nya.</i>'
+    `🔍 <b>HASIL PENCARIAN</b>\n${LINE}\n` +
+    `🔎 <b>${escapeHtml(query)}</b>  ·  ${items.length} video${pages > 1 ? `  ·  📄 ${cur + 1}/${pages}` : ''}\n\n` +
+    `${lines.join('\n\n')}\n\n${LINE}\n` +
+    '💡 <i>Salin link video pilihanmu, lalu kirim ke sini untuk mengambil preset.</i>'
 
   const nav: Btn[] = []
   if (cur > 0) nav.push({ text: '⬅️ Prev', callback_data: `page:${sid}:${cur - 1}` })
@@ -1489,7 +1509,7 @@ async function runSearch(base: string, chatId: number, query: string, cached: Se
   if (chatId > 0) side.push(store.userHit(chatId, 'search').catch(() => undefined))
 
   // Pesan status: cuma muncul kalau memang harus nunggu API luar (bukan dari cache).
-  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔎 Sedang mencari, tunggu sebentar ya...')
+  const statusIdP = cached ? Promise.resolve(undefined) : sendStatus(chatId, '🔎 Mencari…\n⏳ Mohon tunggu sebentar')
 
   // Pakai cache dulu (15 menit) supaya pencarian yang sama tidak diulang ke API.
   let items = cached
@@ -1504,7 +1524,7 @@ async function runSearch(base: string, chatId: number, query: string, cached: Se
   deleteStatus(chatId, await statusIdP)
 
   if (items.length === 0) {
-    await sendMessage(chatId, `🔍 Tidak ada hasil untuk "<b>${escapeHtml(query)}</b>".`, {
+    await sendMessage(chatId, `🔍 <b>Tidak ada hasil</b>\n╰ untuk "<b>${escapeHtml(query)}</b>"\n\n💡 <i>Coba kata kunci lain.</i>`, {
       reply_markup: MENU_INLINE,
     })
     await Promise.all(side)
@@ -1532,7 +1552,7 @@ async function handleSearchPage(chatId: number, messageId: number | undefined, a
 
   const cached = await store.getSearch(chatId, sid)
   if (!cached || messageId === undefined) {
-    await sendMessage(chatId, '⌛ Hasil pencarian sudah kedaluwarsa. Cari lagi lewat tombol Search.', {
+    await sendMessage(chatId, '⌛ <b>Hasil pencarian kedaluwarsa</b>\n💡 Cari lagi lewat tombol Search.', {
       reply_markup: MENU_INLINE,
     })
     return
