@@ -52,12 +52,13 @@ export type FailureCode =
   | 'bio-no-link' // bio tidak memiliki tautan
   | 'bio-link-unreachable' // tautan bio tidak dapat dibuka
   | 'channel-not-found' // Saluran WhatsApp tidak ditemukan
+  | 'group-unreadable' // hanya grup WhatsApp yang ditemukan; isinya tidak bisa dibaca otomatis
   | 'posts-inaccessible' // saluran ditemukan, postingannya tidak dapat diakses
   | 'no-match' // postingan tersedia, tidak ada video yang cocok
   | 'match-no-preset' // video cocok, tidak ada URL preset
   | 'preset-unreachable' // URL preset ditemukan, tidak dapat diakses
 
-export type SourceKind = 'whatsapp' | 'telegram' | 'youtube' | 'web'
+export type SourceKind = 'whatsapp' | 'telegram' | 'youtube' | 'web' | 'instagram'
 
 export type PresetCandidate = {
   url: string
@@ -95,6 +96,8 @@ export type TraceResult = {
   channelUrl?: string // Saluran WhatsApp (sudah dinormalkan)
   channelName?: string
   channelDescription?: string
+  waGroupUrl?: string // Grup WhatsApp ditemukan (isinya tidak bisa dibaca, hanya tombol)
+  instagramUrl?: string // profil Instagram kreator (terlepas dari berhasil dibaca atau tidak)
   links: string[] // semua link yang terbaca (untuk dicari link preset-nya)
   extra: string[] // link lain milik kreator yang layak ditampilkan ke pengguna
   checked: { url: string; ok: boolean }[] // halaman yang dibuka saat penelusuran, dan apakah berhasil dibuka
@@ -118,12 +121,14 @@ export const TRACE_INFO_TEXT = `🧭 <b>ALUR PENELUSURAN PRESET ALIGHT MOTION</b
 <b>01 · PENELUSURAN PROFIL TIKTOK</b>
 <blockquote>Sistem mengenali kreator pemilik video, membaca bio dan tautan di profilnya, lalu membuka tautan itu (termasuk halaman link-in-bio seperti Linktree, Lynk.id, atau Beacons, dan link pendek).
 
-Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator.</blockquote>
+Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator — apa pun jenisnya.</blockquote>
 
 <b>02 · SUMBER KREATOR</b>
-<blockquote>Dari bio dan halaman link-in-bio, sistem mencari semua sumber publik milik kreator: Saluran WhatsApp, Channel Telegram, Channel YouTube, dan halaman website (misalnya halaman unduhan).
+<blockquote>Dari bio dan halaman link-in-bio, sistem mencari semua sumber publik milik kreator: Saluran WhatsApp, Channel Telegram, Channel YouTube, profil Instagram, dan halaman website (misalnya halaman unduhan).
 
-<i>Yang tidak bisa dibaca dari server: Instagram, grup WhatsApp, dan grup Telegram privat (semuanya butuh login atau undangan). Linknya tetap ditampilkan sebagai tombol.</i></blockquote>
+Kalau yang dibagikan cuma satu tautan "perantara" (mis. halaman unduhan, channel YouTube, atau profil Instagram) dan bukan link preset langsung, sistem membukanya dan mengikuti tautan di dalamnya sampai 2 tingkat, sampai ketemu link preset Alight Motion atau kehabisan waktu. Ini berlaku untuk tautan dari aplikasi mana pun, bukan cuma TikTok.
+
+<i>Yang tetap tidak bisa dibaca dari server: isi Grup WhatsApp dan grup Telegram privat (keduanya butuh bergabung terlebih dahulu), serta profil Instagram yang mewajibkan login. Linknya tetap ditampilkan sebagai tombol supaya bisa dibuka manual.</i></blockquote>
 
 <b>03 · PENCOCOKAN VIDEO</b>
 <blockquote>Sistem mencari postingan kreator yang sama dengan video TikTok yang kamu kirim. Penilaian memakai beberapa petunjuk sekaligus: kemiripan gambar, caption, judul audio, waktu terbit, dan identitas kreator.
@@ -175,6 +180,8 @@ export function describeFailure(code: FailureCode, _handleName?: string): string
       return 'Tautan bio tidak bisa dibuka dari server. Coba lewat tombol di bawah.'
     case 'channel-not-found':
       return 'Tidak ada tautan Saluran WhatsApp di tautan bio.'
+    case 'group-unreadable':
+      return 'Kreator hanya membagikan link Grup WhatsApp. Isinya tidak bisa dibaca otomatis (perlu bergabung) — buka sendiri lewat tombol di bawah.'
     case 'posts-inaccessible':
       return 'Postingan saluran belum tersedia. Coba lagi beberapa menit lagi, atau buka salurannya lewat tombol di bawah.'
     case 'no-match':
@@ -193,6 +200,8 @@ const isWhatsApp = (h: string) => h === 'whatsapp.com' || h === 'www.whatsapp.co
 const isTikWM = (h: string) => h === 'tikwm.com' || h === 'www.tikwm.com'
 const isReader = (h: string) => h === 'r.jina.ai'
 const isTelegram = (h: string) => h === 't.me'
+const isInstagram = (h: string) => h === 'instagram.com' || h.endsWith('.instagram.com')
+const isYouTube = (h: string) => h === 'youtube.com' || h.endsWith('.youtube.com') || h === 'youtu.be'
 
 // Halaman link-in-bio yang umum dipakai kreator. Hanya ini yang boleh dibuka dari tautan bio.
 const HUB_HOSTS = [
@@ -428,6 +437,16 @@ export function findChannel(text: string): string | undefined {
   return m ? `https://www.whatsapp.com/channel/${m[1]}` : undefined
 }
 
+// Cari tautan GRUP WhatsApp (beda dari Saluran/channel). Isinya tidak bisa dibaca dari server (butuh
+// bergabung), jadi hanya dikenali & ditampilkan sebagai tombol, tidak pernah dibuka isinya.
+const WA_GROUP_RE = /(?:https?:\/\/)?chat\.whatsapp\.com\/(?:invite\/)?([A-Za-z0-9]{10,34})/i
+
+export function findWhatsAppGroup(text: string): string | undefined {
+  const t = decodeEntities(text)
+  const m = t.match(WA_GROUP_RE) ?? t.replace(/%2F/gi, '/').replace(/%3A/gi, ':').match(WA_GROUP_RE)
+  return m ? `https://chat.whatsapp.com/${m[1]}` : undefined
+}
+
 const SKIP_HOSTS = [
   'whatsapp.com', 'whatsapp.net', 'facebook.com', 'fbcdn.net', 'meta.com',
   'w3.org', 'schema.org', 'googleapis.com', 'gstatic.com', 'google-analytics.com',
@@ -577,6 +596,54 @@ async function readProfile(name: string, diag: string[], deadline: number): Prom
   return null
 }
 
+// ---------- membaca profil Instagram (upaya terbaik) ----------
+// Instagram hampir selalu menolak permintaan server tanpa login (halaman verifikasi / "log in to continue"),
+// jadi ini murni upaya terbaik: (a) halaman profil langsung (kadang masih memuat og:description publik),
+// (b) pembaca halaman r.jina.ai (cara cadangan yang sama dipakai untuk profil TikTok yang diblokir).
+// Kalau keduanya gagal, dilaporkan apa adanya lewat diag — tidak dipaksakan/ditebak.
+function instagramUsername(url: string): string | null {
+  try {
+    const u = new URL(url)
+    if (!isInstagram(u.hostname.toLowerCase())) return null
+    const seg = u.pathname.split('/').filter(Boolean)[0]
+    if (!seg || /^(p|reel|reels|tv|stories|explore|accounts|direct)$/i.test(seg)) return null
+    return /^[A-Za-z0-9._]{1,30}$/.test(seg) ? seg : null
+  } catch {
+    return null
+  }
+}
+
+async function readInstagramProfile(
+  url: string,
+  diag: string[],
+  deadline: number
+): Promise<{ ok: boolean; text: string; links: string[] }> {
+  const name = instagramUsername(url)
+  const profileUrl = name ? `https://www.instagram.com/${name}/` : url
+  if (!name) {
+    diag.push(`Instagram: tautan bukan halaman profil (${url})`)
+    return { ok: false, text: '', links: [] }
+  }
+
+  const a = await fetchPage(profileUrl, isInstagram, { ms: 5000 })
+  if (a.text && !looksBlocked(a.text) && !/log in|masuk ke instagram/i.test(a.text.slice(0, 4000))) {
+    const desc = metaContent(a.text, 'og:description') ?? ''
+    const links = [...new Set([...collectLinks(a.text), ...collectLinks(desc)])]
+    diag.push(`Instagram @${name}: halaman langsung OK`)
+    return { ok: true, text: `${desc}\n${a.text}`.slice(0, 6000), links }
+  }
+  diag.push(`Instagram @${name}: halaman langsung tidak bisa dibaca (perlu login / diblokir)`)
+
+  if (Date.now() > deadline - 4000) return { ok: false, text: '', links: [] }
+  const b = await fetchPage(`https://r.jina.ai/https://www.instagram.com/${name}/`, isReader, { ms: 9000, accept: 'text/plain' })
+  if (b.text && b.text.length > 200 && !looksBlocked(b.text) && !/log in|masuk ke instagram/i.test(b.text.slice(0, 2000))) {
+    diag.push(`Instagram @${name}: pembaca halaman OK`)
+    return { ok: true, text: b.text.slice(0, 6000), links: collectLinks(b.text) }
+  }
+  diag.push(`Instagram @${name}: pembaca halaman juga gagal (${b.note || 'perlu login'})`)
+  return { ok: false, text: '', links: [] }
+}
+
 // ---------- cache (memori instance; dipakai ulang selama instance serverless masih hangat) ----------
 
 class TtlCache<T> {
@@ -613,8 +680,11 @@ type CreatorSource = {
   channelUrl?: string
   channelName?: string
   channelDesc?: string
+  waGroupUrl?: string // Grup WhatsApp (bukan Saluran): isinya tidak bisa dibaca, hanya ditampilkan
   telegram: string[] // Channel Telegram publik milik kreator (sumber postingan yang bisa dibaca)
   youtube: YoutubeRef[] // Channel YouTube yang ditautkan kreator
+  instagramUrl?: string // profil Instagram kreator (untuk tombol, terlepas dari berhasil dibaca atau tidak)
+  instagramPages: ChannelPost[] // profil Instagram yang berhasil dibaca (upaya terbaik)
   pages: ChannelPost[] // halaman website yang berhasil dibuka (dianggap satu "postingan" tiap halaman)
   links: string[]
   extra: string[]
@@ -862,7 +932,7 @@ async function resolveCreator(
       prof = { via: 'caption', signature: cap }
     } else {
       const src: CreatorSource = {
-        profile: 'unreadable', hadSeeds: false, bioLinkState: 'none', telegram: [], youtube: [], pages: [], links, extra, checked: [], diag,
+        profile: 'unreadable', hadSeeds: false, bioLinkState: 'none', telegram: [], youtube: [], instagramPages: [], pages: [], links, extra, checked: [], diag,
       }
       creatorCache.set(ckey, src, 10 * MIN)
       await progress(2, 'skip')
@@ -892,19 +962,23 @@ async function resolveCreator(
   if (prof.via !== 'reader') addExtra(fromText, bioLink)
 
   let channelUrl = findChannel(`${bioLink ?? ''} ${bio ?? ''}`)
+  let waGroupUrl = findWhatsAppGroup(`${bioLink ?? ''} ${bio ?? ''}`)
   const hasTelegram = () => links.some((l) => !!telegramChannelName(l))
   const pages: ChannelPost[] = []
 
   // Buka tautan di profil (apa pun hostnya, hanya https & situs publik), cari tautan Saluran WhatsApp
   // dan Channel Telegram, lalu kumpulkan semua link di dalamnya. Dari tiap halaman, tautan yang tampak
-  // relevan (link pendek, link-in-bio, atau yang bertuliskan saluran / WhatsApp / preset) dibuka satu tingkat lagi.
+  // relevan (link pendek, link-in-bio, atau yang bertuliskan saluran / WhatsApp / preset) dibuka DUA tingkat
+  // lagi (bukan hanya satu): seberapa pun jenis link-nya (YouTube, Instagram, halaman website apa pun),
+  // sistem terus membuka sampai ketemu link preset Alight Motion atau kehabisan waktu/jatah.
   // Halaman channel Telegram tidak dibuka di sini (dibaca terpisah di langkah 03).
+  const MAX_HOP_DEPTH = 2
   const crawlDeadline = t0 + 25_000
   const checked: { url: string; ok: boolean }[] = []
   const seen = new Set<string>()
   const queue: { url: string; depth: number }[] = seeds.map((url) => ({ url, depth: 0 }))
   let opened = 0
-  while (queue.length > 0 && !(channelUrl && hasTelegram()) && opened < 6) {
+  while (queue.length > 0 && !(channelUrl && hasTelegram()) && opened < 9) {
     if (Date.now() > crawlDeadline) {
       diag.push('Waktu penelusuran habis sebelum semua tautan diperiksa')
       break
@@ -915,6 +989,19 @@ async function resolveCreator(
     if (!host || seen.has(url)) continue
     seen.add(url)
     if (telegramChannelName(url)) {
+      addExtra([url], bioLink)
+      continue
+    }
+    // Tautan itu sendiri sudah berupa link Saluran/Grup WhatsApp (bukan tertanam di teks lain):
+    // kenali langsung, tanpa perlu membukanya sebagai halaman.
+    const directChannel = findChannel(url)
+    if (directChannel) {
+      channelUrl ??= directChannel
+      continue
+    }
+    const directGroup = findWhatsAppGroup(url)
+    if (directGroup) {
+      waGroupUrl ??= directGroup
       addExtra([url], bioLink)
       continue
     }
@@ -939,6 +1026,12 @@ async function resolveCreator(
         channelUrl ??= ch
         continue
       }
+      const gp = findWhatsAppGroup(fin)
+      if (gp) {
+        waGroupUrl ??= gp
+        addExtra([fin], bioLink)
+        continue
+      }
       if (seen.has(url) || isNoCrawl(host) || telegramChannelName(url)) {
         addExtra([url], bioLink)
         continue
@@ -959,14 +1052,18 @@ async function resolveCreator(
     if (pages.length < 6) pages.push(pagePost(url, pg.text, found))
     const ch = findChannel(pg.text)
     if (ch) channelUrl ??= ch
+    const gp = findWhatsAppGroup(pg.text)
+    if (gp) waGroupUrl ??= gp
 
-    // Satu tingkat lagi: tautan yang tampak mengarah ke saluran / preset.
-    if (item.depth < 1) {
+    // Halaman ini sudah memuat link preset? Tidak perlu menjelajah lebih jauh dari sini.
+    const already = splitLinks(found.join('\n')).preset.length > 0
+    // Satu/dua tingkat lagi: tautan yang tampak mengarah ke saluran / YouTube / Instagram / preset.
+    if (!already && item.depth < MAX_HOP_DEPTH) {
       const rank = (l: string): number => {
         const h = hostOf(l)
         if (!h || h === host || seen.has(l) || isNoise(l) || isNoCrawl(h)) return 0
         if (isShort(h) || isHub(h)) return 2
-        return /channel|saluran|whatsapp|(?:^|[\/._-])(?:wa|sl)(?:$|[\/._-])|preset|join/i.test(l) ? 1 : 0
+        return /channel|saluran|whatsapp|(?:^|[\/._-])(?:wa|sl)(?:$|[\/._-])|preset|download|unduh|join/i.test(l) ? 1 : 0
       }
       found
         .map((l) => ({ l, r: rank(l) }))
@@ -985,8 +1082,19 @@ async function resolveCreator(
     if (ref && !youtube.some((y) => y.pageUrl === ref.pageUrl) && youtube.length < 2) youtube.push(ref)
   }
   if (youtube.length > 0) diag.push(`Channel YouTube kreator: ${youtube.map((y) => y.pageUrl).join(', ')}`)
-  const ig = links.filter((l) => /(^|\.)instagram\.com$/.test(hostOf(l))).slice(0, 2)
-  if (ig.length > 0) diag.push(`Instagram kreator: ${ig.join(', ')} (tidak bisa dibaca dari server, hanya ditampilkan sebagai tombol)`)
+  const ig = links.filter((l) => isInstagram(hostOf(l))).slice(0, 2)
+  const instagramUrl = ig[0]
+  const instagramPages: ChannelPost[] = []
+  if (instagramUrl && Date.now() < t0 + 25_000) {
+    const r = await readInstagramProfile(instagramUrl, diag, t0 + 29_000)
+    if (r.ok) {
+      add(r.links)
+      addExtra(r.links, bioLink)
+      instagramPages.push({ id: `instagram:${canonicalUrl(instagramUrl)}`, source: 'instagram', url: instagramUrl, text: r.text, links: r.links.slice(0, 80) })
+    }
+  }
+  if (ig.length > 0) diag.push(`Instagram kreator: ${ig.join(', ')}${instagramPages.length > 0 ? '' : ' (tidak bisa dibaca dari server, hanya ditampilkan sebagai tombol)'}`)
+  if (waGroupUrl) diag.push(`Grup WhatsApp: ${waGroupUrl} (isinya tidak bisa dibaca otomatis, perlu bergabung, hanya ditampilkan sebagai tombol)`)
   if (pages.length > 0) diag.push(`Halaman website kreator yang terbaca: ${pages.length}`)
 
   let channelName: string | undefined
@@ -1006,7 +1114,10 @@ async function resolveCreator(
   } else {
     diag.push('Saluran WhatsApp: tidak ditemukan di bio / link-in-bio')
   }
-  await progress(2, channelUrl || telegram.length > 0 || youtube.length > 0 || pages.length > 0 ? 'done' : 'fail')
+  await progress(
+    2,
+    channelUrl || telegram.length > 0 || youtube.length > 0 || pages.length > 0 || instagramPages.length > 0 ? 'done' : 'fail'
+  )
 
   const bioLinkState: CreatorSource['bioLinkState'] =
     seeds.length === 0 ? 'none' : checked.some((c) => c.ok) ? 'opened' : checked.length > 0 ? 'failed' : channelUrl ? 'opened' : 'none'
@@ -1021,8 +1132,11 @@ async function resolveCreator(
     channelUrl,
     channelName,
     channelDesc,
+    waGroupUrl,
     telegram,
     youtube,
+    instagramUrl,
+    instagramPages,
     pages,
     links,
     extra,
@@ -1057,7 +1171,7 @@ async function validatePresets(
 
 // Ada setidaknya satu sumber milik kreator yang bisa dibaca postingannya?
 function hasAnySource(src: CreatorSource): boolean {
-  return !!src.channelUrl || src.telegram.length > 0 || src.youtube.length > 0 || src.pages.length > 0
+  return !!src.channelUrl || src.telegram.length > 0 || src.youtube.length > 0 || src.pages.length > 0 || src.instagramPages.length > 0
 }
 
 function pickFailure(r: TraceResult, src: CreatorSource): FailureCode | undefined {
@@ -1067,6 +1181,7 @@ function pickFailure(r: TraceResult, src: CreatorSource): FailureCode | undefine
   if (!hasAnySource(src) && r.status.posts !== 'read') {
     if (!src.hadSeeds) return 'bio-no-link'
     if (src.bioLinkState === 'failed') return 'bio-link-unreachable'
+    if (src.waGroupUrl) return 'group-unreadable'
     return 'channel-not-found'
   }
   if (r.video) {
@@ -1129,6 +1244,7 @@ async function readAllSources(
     })
   }
   add('web', src.pages[0]?.url, src.pages)
+  add('instagram', src.instagramUrl, src.instagramPages)
 
   const left = Math.max(1500, deadline - Date.now() - 4500)
   await withTimeout(Promise.all(jobs).then(() => undefined), left, undefined)
@@ -1187,6 +1303,8 @@ export async function traceCreatorSource(
     channelUrl: src.channelUrl,
     channelName: src.channelName,
     channelDescription: src.channelDesc,
+    waGroupUrl: src.waGroupUrl,
+    instagramUrl: src.instagramUrl,
     links: src.links,
     extra: src.extra,
     checked: src.checked,
@@ -1197,6 +1315,7 @@ export async function traceCreatorSource(
       ...(src.channelUrl ? (['whatsapp'] as const) : []),
       ...(src.telegram.length > 0 ? (['telegram'] as const) : []),
       ...(src.youtube.length > 0 ? (['youtube'] as const) : []),
+      ...(src.instagramPages.length > 0 ? (['instagram'] as const) : []),
       ...(src.pages.length > 0 ? (['web'] as const) : []),
     ],
     presets: [],
@@ -1223,6 +1342,7 @@ export async function traceCreatorSource(
       : { posts: [], counts: {}, urls: {}, pending: false }
   if (read.pending) failTtl = MIN
   if (read.counts.youtube && !result.sources.includes('youtube')) result.sources.push('youtube')
+  if (read.counts.instagram && !result.sources.includes('instagram')) result.sources.push('instagram')
   const posts = read.posts
   const sourceOf = (kind: SourceKind): NonNullable<TraceResult['postsSource']> => ({
     kind,
@@ -1285,26 +1405,48 @@ export async function traceCreatorSource(
   if (matchedPost) {
     const found = extractPresetUrls(matchedPost)
     for (const u of found.preset) cands.push({ url: u, origin: 'post' })
-    // Postingan sering hanya menautkan halaman perantara milik kreator (mis. halaman unduhan), bukan link Alight Motion langsung.
-    const hops = found.other
-      .filter((l) => {
-        const h = hostOf(l)
-        return !!h && !isNoise(l) && !isNoCrawl(h) && !/(^|\.)(drive|docs)\.google\.com$/.test(h) && !telegramChannelName(l)
-      })
-      .slice(0, 3)
+    // Postingan sering hanya menautkan halaman perantara milik kreator (mis. halaman unduhan, channel YouTube,
+    // atau profil Instagram), bukan link Alight Motion langsung. Tautan jenis apa pun dibuka (dengan cara baca
+    // yang sesuai jenisnya), lalu satu tingkat lagi tautan di dalamnya diikuti, sampai ketemu link preset atau
+    // waktu/jatah habis.
+    const hopCandidate = (l: string): boolean => {
+      const h = hostOf(l)
+      if (!h || isNoise(l) || telegramChannelName(l)) return false
+      if (/(^|\.)(drive|docs)\.google\.com$/.test(h)) return false
+      if (isInstagram(h)) return true // dibaca lewat readInstagramProfile (upaya terbaik), bukan fetchPage biasa
+      return !isNoCrawl(h)
+    }
+    const hops = found.other.filter(hopCandidate).slice(0, 3)
     for (const l of hops) if (!result.extra.includes(l)) result.extra.unshift(l) // supaya tampil sebagai tombol
     if (cands.length === 0 && hops.length > 0 && Date.now() < deadline - 5000) {
-      await Promise.all(
-        hops.map(async (u) => {
-          const pg = await fetchPage(u, () => true, { ms: 4500 })
-          diag.push(`Halaman tautan di postingan ${hostOf(u)}: ${pg.text ? 'OK' : `gagal (${pg.note})`}`)
-          if (!pg.text) return
-          const links = [...new Set([...collectLinks(pg.text), ...pageLinks(pg.text, u)])]
-          const pu = splitLinks(links.join('\n')).preset
-          diag.push(`  link preset ditemukan di halaman itu: ${pu.length}`)
-          for (const x of pu) cands.push({ url: x, origin: 'post' })
-        })
-      )
+      const seenHop = new Set<string>(hops)
+      const queue: { u: string; depth: number }[] = hops.map((u) => ({ u, depth: 0 }))
+      let openedHops = 0
+      while (queue.length > 0 && cands.length === 0 && openedHops < 6 && Date.now() < deadline - 4000) {
+        const { u, depth } = queue.shift()!
+        const h = hostOf(u)
+        const ig = isInstagram(h)
+        const pg = ig
+          ? await readInstagramProfile(u, diag, deadline - 500).then((r) => ({ text: r.ok ? r.text : null, links: r.links }))
+          : await fetchPage(u, () => true, { ms: 4500 }).then((p) => ({
+              text: p.text,
+              links: p.text ? [...new Set([...collectLinks(p.text), ...pageLinks(p.text, u)])] : [],
+            }))
+        openedHops++
+        if (!ig) diag.push(`Halaman tautan di postingan ${h}: ${pg.text ? 'OK' : 'gagal dibaca'}`)
+        if (!pg.text) continue
+        const pu = splitLinks(pg.links.join('\n')).preset
+        diag.push(`  link preset ditemukan di halaman itu (${h}): ${pu.length}`)
+        for (const x of pu) cands.push({ url: x, origin: 'post' })
+        if (cands.length > 0 || depth >= 1) continue
+        pg.links
+          .filter((l) => !seenHop.has(l) && hopCandidate(l))
+          .slice(0, 2)
+          .forEach((l) => {
+            seenHop.add(l)
+            queue.push({ u: l, depth: depth + 1 })
+          })
+      }
     }
   } else if (!video) {
     for (const p of creatorPosts.slice(0, 10)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator' })

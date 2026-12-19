@@ -22,7 +22,7 @@ export type VideoInfo = {
 
 export type ChannelPost = {
   id: string // unik per sumber, mis. "namachannel/123"
-  source: 'telegram' | 'whatsapp' | 'stored' | 'youtube' | 'web'
+  source: 'telegram' | 'whatsapp' | 'stored' | 'youtube' | 'web' | 'instagram'
   url?: string
   text: string
   links: string[] // tautan yang tertulis pada postingan ini saja
