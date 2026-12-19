@@ -691,7 +691,7 @@ async function handleMessage(
 
   // Admin: catatan teknis penelusuran, untuk mengetahui di langkah mana yang gagal.
   if (cmd === '/tracedebug' && isPrivate && ADMIN_IDS.has(chatId)) {
-    await traceDebug(chatId, arg)
+    await traceDebug(base, chatId, arg)
     return
   }
 
@@ -1402,7 +1402,7 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
 }
 
 // Admin: jalankan penelusuran dan tampilkan catatan teknis tiap langkah.
-async function traceDebug(chatId: number, arg: string) {
+async function traceDebug(base: string, chatId: number, arg: string) {
   // Bisa @username (penelusuran profil) atau link video (penelusuran penuh: komentar, kata kunci lagu/hashtag, pencocokan).
   const vurl = arg.match(/https?:\/\/\S+/i)?.[0]
   let video: VideoInfo | undefined
@@ -1413,10 +1413,14 @@ async function traceDebug(chatId: number, arg: string) {
       await sendMessage(chatId, g.message)
       return
     }
-    video = (await fetchTikTokOembed(g.url).catch(() => null)) ?? undefined
+    // Sama seperti pencarian biasa: API pencari dulu (paham link pendek vt.tiktok.com), oEmbed hanya cadangan.
+    const found = await withRetry(() => findPresets(base, g.url)).catch(() => null)
+    video = found
+      ? videoInfoFromApi(found.video as unknown as Record<string, unknown>, g.url)
+      : ((await fetchTikTokOembed(g.url).catch(() => null)) ?? undefined)
     name = traceHandle(video?.author) ?? null
     if (!video || !name) {
-      await sendMessage(chatId, '⚠️ Video tidak bisa dibaca (oEmbed TikTok gagal). Coba <code>/tracedebug @username</code>.')
+      await sendMessage(chatId, '⚠️ Video tidak bisa dibaca (API pencari dan oEmbed gagal). Coba <code>/tracedebug @username</code>.')
       return
     }
   } else {
