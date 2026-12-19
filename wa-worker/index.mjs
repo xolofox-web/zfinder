@@ -50,6 +50,8 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
 let replaced = 0
 let stale = 0 // pembacaan saluran yang tidak dibalas WhatsApp, berturut-turut
+const hard = (p, ms, what) =>
+  Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error(`Timed out: ${what} tidak selesai dalam ${ms / 1000} dtk`)), ms))])
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } })
 
@@ -197,15 +199,17 @@ async function tick() {
       try {
         if (r.jid) jidToCode.set(r.jid, r.code)
         if (!r.jid || r.status === 'pending') {
-          await activate(r)
+          log(`membuka saluran ${r.code}...`)
+          await hard(activate(r), 90_000, 'membuka saluran')
           stale = 0
         } else if (r.status === 'error') {
           if (now - Date.parse(r.last_tried_at ?? 0) >= RETRY_ERROR_MIN * 60_000) {
-            await activate(r)
+            log(`mencoba lagi saluran ${r.code}...`)
+            await hard(activate(r), 90_000, 'membuka saluran')
             stale = 0
           }
         } else if (now - Date.parse(r.last_synced_at ?? 0) >= POLL_MIN * 60_000) {
-          const n = await pollChannel(r.code, r.jid)
+          const n = await hard(pollChannel(r.code, r.jid), 90_000, 'membaca saluran')
           log(`saluran ${r.code}: ${n} postingan dibaca`)
           stale = 0
         }
