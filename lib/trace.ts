@@ -2,8 +2,8 @@
 // Penelusuran sumber preset lewat profil kreator (dipakai kalau video tidak mencantumkan preset,
 // atau langsung lewat /telusuri @username):
 //   01 Profil TikTok       -> baca bio / tautan bio kreator
-//   02 Saluran WhatsApp    -> cari tautan Saluran WhatsApp (langsung, lewat link pendek, atau halaman link-in-bio),
-//                             baca nama & deskripsi publiknya
+//   02 Sumber kreator      -> cari sumber publik milik kreator dari bio / link-in-bio: Saluran WhatsApp,
+//                             Channel Telegram, Channel YouTube, dan halaman website (mis. halaman unduhan)
 //   03 Pencocokan video    -> baca postingan dari sumber publik milik kreator, cocokkan dengan video TikTok
 //                             yang dicari (skor kecocokan, lihat lib/trace-match.ts)
 //   04 Penemuan preset     -> ambil URL preset dari postingan yang cocok, validasi, buang duplikat
@@ -26,6 +26,7 @@
 import { escapeHtml } from '@/lib/telegram'
 import { checkLink, splitLinks, type LinkCheck } from '@/lib/preset-health'
 import { readWhatsAppPosts } from '@/lib/trace-store'
+import { readYoutubeSource, youtubeRefFromUrl, youtubeGuessFromHandle, type YoutubeRef } from '@/lib/trace-sources'
 import {
   UA,
   isPublicHost,
@@ -55,6 +56,8 @@ export type FailureCode =
   | 'no-match' // postingan tersedia, tidak ada video yang cocok
   | 'match-no-preset' // video cocok, tidak ada URL preset
   | 'preset-unreachable' // URL preset ditemukan, tidak dapat diakses
+
+export type SourceKind = 'whatsapp' | 'telegram' | 'youtube' | 'web'
 
 export type PresetCandidate = {
   url: string
@@ -100,44 +103,48 @@ export type TraceResult = {
   video?: VideoInfo // video yang dicari (kosong pada penelusuran manual /telusuri)
   status: TraceStatus
   failure?: FailureCode // alasan utama kalau belum ada preset yang terverifikasi
-  postsSource?: { kind: 'telegram' | 'whatsapp' | 'youtube'; url: string; count: number }
+  postsSource?: { kind: SourceKind; url: string; count: number } // sumber postingan yang cocok (atau yang terbaca)
+  sources: SourceKind[] // semua jenis sumber milik kreator yang ditemukan
   match?: TraceMatchInfo
   presets: PresetCandidate[] // hasil utama (sudah dedupe & divalidasi); mati tidak ikut
   deadPresets: number // jumlah URL preset yang ditemukan tapi tidak dapat diakses
   unmatchedPresets: string[] // link preset di halaman kreator yang TIDAK terbukti cocok dengan video
 }
 
-// ---------- tampilan pesan (bersih, singkat, sedikit emoji) ----------
-// Semua teks yang dilihat pengguna ada di bagian ini: /alur, progres, penjelasan kegagalan, dan HASIL PENELUSURAN.
+// ---------- teks penjelasan (/alur) ----------
 
-const LINE = '━━━━━━━━━━━━━━━'
-const R_OK = '✅'
-const R_NO = '❌'
-const R_WARN = '⚠️'
-const R_SKIP = '➖'
+export const TRACE_INFO_TEXT = `🧭 <b>ALUR PENELUSURAN PRESET ALIGHT MOTION</b>
 
-export const TRACE_INFO_TEXT = [
-  '🧭 <b>ALUR PENELUSURAN</b>',
-  LINE,
-  '👤 <b>1 · Profil TikTok</b>',
-  '    ╰ Baca bio dan tautan kreator (Linktree, Lynk.id, link pendek).',
-  '',
-  '📢 <b>2 · Saluran WhatsApp</b>',
-  '    ╰ Cari tautan saluran, catat nama dan deskripsinya.',
-  '',
-  '🎯 <b>3 · Cocokkan Video</b>',
-  '    ╰ Cek gambar, caption, audio, waktu, dan kreator. Lagu yang sama saja tidak cukup. Hasil diberi skor.',
-  '',
-  '🎞 <b>4 · Temukan Preset</b>',
-  '    ╰ Ambil link Alight Motion dari postingan yang cocok, buang duplikat dan link mati.',
-  '',
-  '⚡ <b>Langsung ke profil</b>',
-  '    ╰ Kirim <code>/telusuri @username</code> atau tempel link profil TikTok.',
-  LINE,
-  '💡 Kalau tidak ada yang cocok, kamu diberi tahu, bukan ditebak.',
-  '',
-  '<b>ZFinder</b> · <i>Simple Search. Smart Discovery. Easy Access.</i>',
-].join('\n')
+<b>01 · PENELUSURAN PROFIL TIKTOK</b>
+<blockquote>Sistem mengenali kreator pemilik video, membaca bio dan tautan di profilnya, lalu membuka tautan itu (termasuk halaman link-in-bio seperti Linktree, Lynk.id, atau Beacons, dan link pendek).
+
+Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator.</blockquote>
+
+<b>02 · SUMBER KREATOR</b>
+<blockquote>Dari bio dan halaman link-in-bio, sistem mencari semua sumber publik milik kreator: Saluran WhatsApp, Channel Telegram, Channel YouTube, dan halaman website (misalnya halaman unduhan).
+
+<i>Yang tidak bisa dibaca dari server: Instagram, grup WhatsApp, dan grup Telegram privat (semuanya butuh login atau undangan). Linknya tetap ditampilkan sebagai tombol.</i></blockquote>
+
+<b>03 · PENCOCOKAN VIDEO</b>
+<blockquote>Sistem mencari postingan kreator yang sama dengan video TikTok yang kamu kirim. Penilaian memakai beberapa petunjuk sekaligus: kemiripan gambar, caption, judul audio, waktu terbit, dan identitas kreator.
+
+Kesamaan lagu saja tidak cukup, karena banyak video memakai lagu yang sama. Hasilnya diberi skor kecocokan.
+
+<i>Semua sumber dibaca bersamaan: Saluran WhatsApp (lewat pembaca khusus ZFinder, saluran baru butuh beberapa menit untuk disinkronkan), Channel Telegram, video YouTube, dan halaman website kreator. Postingan terbaik dari semua sumber itu yang dipakai.</i></blockquote>
+
+<b>04 · PENEMUAN PRESET ALIGHT MOTION</b>
+<blockquote>Dari postingan yang cocok, sistem mengambil link preset Alight Motion, membuang duplikat dan link yang tidak terkait, lalu memeriksa apakah link-nya bisa dibuka. Link yang mati tidak ditampilkan.</blockquote>
+
+<b>LANGSUNG KE PROFIL</b>
+Mau melewati pencarian video? Kirim <code>/telusuri @username</code> atau tempel link profil TikTok kreatornya.
+
+<b>HASIL AKHIR</b>
+ZFinder menampilkan hanya preset yang berkaitan dengan video yang kamu cari. Kalau tidak ada yang cocok, kamu akan diberi tahu, bukan diberi tebakan.
+
+<i>Catatan: keberhasilan bergantung pada tautan di bio TikTok, akses publik ke postingan kreator, dan apakah kreator benar-benar membagikan link preset.</i>
+
+<b>ZFinder — Preset Finder</b>
+<i>Simple Search. Smart Discovery. Easy Access.</i>`
 
 // ---------- tampilan progres ----------
 
@@ -145,153 +152,39 @@ const ICON: Record<StepState, string> = { wait: '⬜', run: '⏳', done: '✅', 
 
 export function renderTraceProgress(handleName: string, s: StepState[], manual = false): string {
   const st = (i: number): StepState => s[i] ?? 'wait'
-  return [
-    '🧭 <b>MENELUSURI PRESET</b>',
-    LINE,
-    `👤 <b>@${escapeHtml(handleName)}</b>  ·  ${manual ? 'Telusuri langsung' : 'Dari video'}`,
-    '',
-    `${ICON[st(0)]} Profil TikTok`,
-    `${ICON[st(1)]} Saluran WhatsApp`,
-    `${ICON[st(2)]} Cocokkan video`,
-    `${ICON[st(3)]} Temukan preset`,
-  ].join('\n')
+  return (
+    '🧭 <b>Menelusuri sumber preset</b>\n' +
+    (manual
+      ? `ZFinder menelusuri profil <b>@${escapeHtml(handleName)}</b> langsung.\n\n`
+      : `Video tidak mencantumkan preset, jadi ZFinder menelusuri profil <b>@${escapeHtml(handleName)}</b>.\n\n`) +
+    `${ICON[st(0)]} 01 · Profil TikTok\n` +
+    `${ICON[st(1)]} 02 · Sumber kreator\n` +
+    `${ICON[st(2)]} 03 · Pencocokan video\n` +
+    `${ICON[st(3)]} 04 · Penemuan preset`
+  )
 }
 
-// Penjelasan kegagalan untuk pengguna (satu-dua kalimat tiap kondisi).
-export function describeFailure(code: FailureCode, handleName?: string): string {
-  const who = handleName ? `<b>@${escapeHtml(handleName)}</b>` : 'kreator'
+// Penjelasan kegagalan untuk pengguna (satu kalimat tiap kondisi).
+export function describeFailure(code: FailureCode, _handleName?: string): string {
   switch (code) {
     case 'profile-unreadable':
-      return `Profil ${who} tidak bisa dibaca (privat, tidak ada, atau TikTok memblokir server).`
+      return 'Profil TikTok tidak bisa dibaca (akun privat atau diblokir TikTok).'
     case 'bio-no-link':
-      return `Bio ${who} tidak punya tautan, jadi tidak ada jejak ke Saluran WhatsApp.`
+      return 'Bio tidak punya tautan, jadi jejak ke saluran terputus.'
     case 'bio-link-unreachable':
-      return `Tautan bio ${who} tidak bisa dibuka dari server. Coba buka lewat tombol di bawah.`
+      return 'Tautan bio tidak bisa dibuka dari server. Coba lewat tombol di bawah.'
     case 'channel-not-found':
-      return `Tautan bio ${who} sudah dicek, tapi tidak ada Saluran WhatsApp di dalamnya.`
+      return 'Tidak ada tautan Saluran WhatsApp di tautan bio.'
     case 'posts-inaccessible':
-      return 'Saluran ditemukan, tapi postingannya belum tersedia. Saluran baru butuh beberapa menit untuk disinkronkan, coba lagi sebentar lagi.'
+      return 'Postingan saluran belum tersedia. Coba lagi beberapa menit lagi, atau buka salurannya lewat tombol di bawah.'
     case 'no-match':
-      return 'Postingan kreator terbaca, tapi tidak ada yang cocok dengan video ini.'
+      return 'Tidak ada postingan yang cocok dengan video ini.'
     case 'match-no-preset':
-      return 'Postingan cocok, tapi hanya menautkan halaman lain milik kreator (mis. halaman unduhan). Buka lewat tombol di bawah.'
+      return 'Postingan cocok, tapi link preset ada di halaman lain. Buka lewat tombol di bawah.'
     case 'preset-unreachable':
-      return 'Link preset ditemukan, tapi tidak bisa dibuka (kemungkinan sudah dihapus).'
+      return 'Link preset ditemukan tapi tidak bisa dibuka (mungkin sudah dihapus).'
   }
 }
-
-// ---------- HASIL PENELUSURAN ----------
-
-const cut = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1).trimEnd() + '…' : s)
-
-// Jumlah pengikut dari deskripsi publik saluran ("Saluran • 11 rb pengikut • ...").
-function followersOf(desc?: string): string | undefined {
-  const m = desc?.match(/([\d.,]+\s*(?:rb|jt|k|m)?)\s*pengikut/i)
-  return m ? m[1].replace(/\s+/g, ' ').trim() : undefined
-}
-
-function dateOf(ms?: number): string | undefined {
-  if (!ms) return undefined
-  return new Date(ms).toLocaleDateString('id-ID', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' })
-}
-
-export function renderTraceResult(handleName: string, r: TraceResult): string {
-  const s = r.status
-  const out: string[] = []
-
-  out.push('🔎 <b>HASIL PENELUSURAN</b>')
-  out.push(LINE)
-  out.push(r.video ? `🎬 TikTok  ·  👤 <b>@${escapeHtml(handleName)}</b>` : `👤 <b>@${escapeHtml(handleName)}</b>  ·  Telusuri langsung`)
-  out.push('')
-
-  // 01 · Profil
-  const profileLine =
-    r.profile === 'ok'
-      ? `${R_OK} Terbaca`
-      : r.via === 'caption'
-        ? `${R_WARN} Tidak terbaca, pakai deskripsi video`
-        : `${R_NO} Tidak terbaca`
-  const bioLine =
-    s.bioLink === 'opened' ? 'tautan bio terbuka' : s.bioLink === 'failed' ? 'tautan bio gagal dibuka' : r.profile === 'ok' ? 'tanpa tautan bio' : ''
-  out.push(`👤 <b>Profil</b>  ${profileLine}`)
-  if (bioLine) out.push(`    ╰ 🔗 ${bioLine}`)
-
-  // 02 · Saluran WhatsApp
-  if (r.channelUrl) {
-    const name = r.channelName ? cut(escapeHtml(r.channelName), 36) : 'Saluran WhatsApp'
-    const fol = followersOf(r.channelDescription)
-    out.push(`📢 <b>Saluran</b>  ${R_OK} ${name}`)
-    if (fol) out.push(`    ╰ 👥 ${escapeHtml(fol)} pengikut`)
-  } else {
-    out.push(`📢 <b>Saluran</b>  ${r.profile === 'ok' || r.via === 'caption' ? R_NO + ' Tidak ditemukan' : R_SKIP + ' Dilewati'}`)
-  }
-
-  // 03 · Pencocokan video
-  if (!r.video) {
-    out.push(`🎯 <b>Video</b>  ${R_SKIP} Dilewati`)
-  } else if (s.posts === 'inaccessible') {
-    out.push(`🎯 <b>Video</b>  ${R_NO} Postingan belum tersedia`)
-  } else if (s.posts === 'read' && r.match) {
-    const m = r.match
-    const label =
-      m.level === 'exact'
-        ? `${R_OK} Cocok pasti`
-        : m.level === 'confident'
-          ? `${R_OK} Cocok · ${Math.round(m.score * 100)}%`
-          : `${R_WARN} Mungkin cocok · ${Math.round(m.score * 100)}%`
-    out.push(`🎯 <b>Video</b>  ${label}`)
-    const bits: string[] = []
-    const d = dateOf(m.postedAt)
-    if (d) bits.push(`📅 ${d}`)
-    if (r.postsSource) bits.push(r.postsSource.kind === 'whatsapp' ? '📢 WhatsApp' : r.postsSource.kind === 'youtube' ? '▶️ YouTube' : '✈️ Telegram')
-    if (bits.length > 0) out.push(`    ╰ ${bits.join('  ·  ')}`)
-    if (m.ambiguous) out.push(`    ╰ ${R_WARN} Ada postingan lain yang mirip`)
-  } else if (s.posts === 'read') {
-    out.push(`🎯 <b>Video</b>  ${R_NO} Tidak ada yang cocok`)
-    if (r.postsSource) out.push(`    ╰ 📄 ${r.postsSource.count} postingan dicek`)
-  } else {
-    out.push(`🎯 <b>Video</b>  ${R_SKIP} Dilewati`)
-  }
-
-  // 04 · Preset
-  const alive = r.presets.filter((p) => p.state === 'alive')
-  const unknown = r.presets.filter((p) => p.state === 'unknown')
-  if (r.presets.length > 0) {
-    out.push(`🎞 <b>Preset</b>  ${alive.length > 0 ? R_OK : R_WARN} ${r.presets.length} link ditemukan`)
-    r.presets.slice(0, 4).forEach((p, i) => {
-      const mark = p.state === 'alive' ? '🟢' : '🟡'
-      const note = p.origin === 'creator' ? ' <i>(dari halaman kreator)</i>' : ''
-      out.push(`    ╰ ${mark} <a href="${escapeHtml(p.url)}">Preset ${i + 1}</a>${note}`)
-    })
-    if (unknown.length > 0) out.push('    ╰ 🟡 = belum bisa dipastikan aktif')
-  } else if (s.preset === 'skipped') {
-    out.push(`🎞 <b>Preset</b>  ${R_SKIP} Dilewati`)
-  } else {
-    out.push(`🎞 <b>Preset</b>  ${R_NO} Tidak ada link langsung`)
-  }
-  if (r.deadPresets > 0) out.push(`    ╰ 🗑 ${r.deadPresets} link mati disembunyikan`)
-  if (r.unmatchedPresets.length > 0) out.push(`    ╰ ${R_WARN} ${r.unmatchedPresets.length} link di halaman kreator belum tentu untuk video ini`)
-
-  // Catatan akhir
-  out.push('')
-  out.push(LINE)
-  if (r.failure) out.push(`💡 ${describeFailure(r.failure, handleName)}`)
-  else if (alive.length > 0) out.push('✨ Preset siap dipakai.')
-  out.push('<i>Hasil bergantung pada bio TikTok dan postingan publik kreator.</i>')
-
-  return out.join('\n')
-}
-
-// Label tombol yang seragam dan singkat (opsional dipakai di pembuat keyboard).
-export const TRACE_BUTTONS = {
-  video: '▶️ Video',
-  profile: '👤 Profil',
-  channel: '📢 Saluran',
-  post: '📌 Postingan',
-  bio: '🔗 Link Bio',
-  rescan: '🧭 Telusuri Profil',
-  info: 'ℹ️ Alur',
-} as const
 
 // ---------- host yang dikenal ----------
 
@@ -721,6 +614,8 @@ type CreatorSource = {
   channelName?: string
   channelDesc?: string
   telegram: string[] // Channel Telegram publik milik kreator (sumber postingan yang bisa dibaca)
+  youtube: YoutubeRef[] // Channel YouTube yang ditautkan kreator
+  pages: ChannelPost[] // halaman website yang berhasil dibuka (dianggap satu "postingan" tiap halaman)
   links: string[]
   extra: string[]
   checked: { url: string; ok: boolean }[]
@@ -919,7 +814,13 @@ async function readTelegramPosts(
   return all
 }
 
-// ---------- langkah 01 + 02: profil & saluran (di-cache per kreator) ----------
+// Halaman website kreator dibaca sebagai satu "postingan": teks halaman + semua link di dalamnya.
+function pagePost(url: string, html: string, links: string[]): ChannelPost {
+  const text = htmlToText(html.replace(/<(script|style|noscript|svg)\b[\s\S]*?<\/\1>/gi, ' ')).replace(/\s+/g, ' ').slice(0, 3000)
+  return { id: `web:${canonicalUrl(url)}`, source: 'web', url, text, links: links.slice(0, 80), thumbUrl: metaContent(html, 'og:image') }
+}
+
+// ---------- langkah 01 + 02: profil & sumber kreator (di-cache per kreator) ----------
 
 type Prof = { via: NonNullable<TraceResult['via']>; bioLink?: string; signature?: string }
 
@@ -933,7 +834,7 @@ async function resolveCreator(
   const cached = creatorCache.get(ckey)
   if (cached) {
     await progress(1, cached.profile === 'ok' ? 'done' : 'fail')
-    await progress(2, cached.profile !== 'ok' ? 'skip' : cached.channelUrl ? 'done' : 'fail')
+    await progress(2, cached.profile !== 'ok' ? 'skip' : hasAnySource(cached) ? 'done' : 'fail')
     return { ...cached, diag: [...cached.diag, '(profil & saluran dari cache)'] }
   }
 
@@ -961,7 +862,7 @@ async function resolveCreator(
       prof = { via: 'caption', signature: cap }
     } else {
       const src: CreatorSource = {
-        profile: 'unreadable', hadSeeds: false, bioLinkState: 'none', telegram: [], links, extra, checked: [], diag,
+        profile: 'unreadable', hadSeeds: false, bioLinkState: 'none', telegram: [], youtube: [], pages: [], links, extra, checked: [], diag,
       }
       creatorCache.set(ckey, src, 10 * MIN)
       await progress(2, 'skip')
@@ -992,6 +893,7 @@ async function resolveCreator(
 
   let channelUrl = findChannel(`${bioLink ?? ''} ${bio ?? ''}`)
   const hasTelegram = () => links.some((l) => !!telegramChannelName(l))
+  const pages: ChannelPost[] = []
 
   // Buka tautan di profil (apa pun hostnya, hanya https & situs publik), cari tautan Saluran WhatsApp
   // dan Channel Telegram, lalu kumpulkan semua link di dalamnya. Dari tiap halaman, tautan yang tampak
@@ -1054,6 +956,7 @@ async function resolveCreator(
     const found = [...new Set([...collectLinks(pg.text), ...pageLinks(pg.text, url)])]
     add(found)
     addExtra(found, bioLink)
+    if (pages.length < 6) pages.push(pagePost(url, pg.text, found))
     const ch = findChannel(pg.text)
     if (ch) channelUrl ??= ch
 
@@ -1076,6 +979,15 @@ async function resolveCreator(
 
   const telegram = [...new Set(links.map((l) => telegramChannelName(l)).filter((n): n is string => !!n))].slice(0, 2)
   if (telegram.length > 0) diag.push(`Channel Telegram kreator: ${telegram.map((n) => '@' + n).join(', ')}`)
+  const youtube: YoutubeRef[] = []
+  for (const l of links) {
+    const ref = youtubeRefFromUrl(l)
+    if (ref && !youtube.some((y) => y.pageUrl === ref.pageUrl) && youtube.length < 2) youtube.push(ref)
+  }
+  if (youtube.length > 0) diag.push(`Channel YouTube kreator: ${youtube.map((y) => y.pageUrl).join(', ')}`)
+  const ig = links.filter((l) => /(^|\.)instagram\.com$/.test(hostOf(l))).slice(0, 2)
+  if (ig.length > 0) diag.push(`Instagram kreator: ${ig.join(', ')} (tidak bisa dibaca dari server, hanya ditampilkan sebagai tombol)`)
+  if (pages.length > 0) diag.push(`Halaman website kreator yang terbaca: ${pages.length}`)
 
   let channelName: string | undefined
   let channelDesc: string | undefined
@@ -1091,11 +1003,10 @@ async function resolveCreator(
     } else {
       diag.push(`Halaman saluran: gagal (${page.note})`)
     }
-    await progress(2, 'done')
   } else {
     diag.push('Saluran WhatsApp: tidak ditemukan di bio / link-in-bio')
-    await progress(2, 'fail')
   }
+  await progress(2, channelUrl || telegram.length > 0 || youtube.length > 0 || pages.length > 0 ? 'done' : 'fail')
 
   const bioLinkState: CreatorSource['bioLinkState'] =
     seeds.length === 0 ? 'none' : checked.some((c) => c.ok) ? 'opened' : checked.length > 0 ? 'failed' : channelUrl ? 'opened' : 'none'
@@ -1111,12 +1022,14 @@ async function resolveCreator(
     channelName,
     channelDesc,
     telegram,
+    youtube,
+    pages,
     links,
     extra,
     checked,
     diag,
   }
-  creatorCache.set(ckey, src, channelUrl || telegram.length > 0 ? 6 * HOUR : 30 * MIN)
+  creatorCache.set(ckey, src, hasAnySource(src) ? 6 * HOUR : 30 * MIN)
   return src
 }
 
@@ -1142,11 +1055,16 @@ async function validatePresets(
   )
 }
 
+// Ada setidaknya satu sumber milik kreator yang bisa dibaca postingannya?
+function hasAnySource(src: CreatorSource): boolean {
+  return !!src.channelUrl || src.telegram.length > 0 || src.youtube.length > 0 || src.pages.length > 0
+}
+
 function pickFailure(r: TraceResult, src: CreatorSource): FailureCode | undefined {
   if (r.presets.some((p) => p.state === 'alive' || p.state === 'unknown')) return undefined
   const s = r.status
-  if (s.profile === 'unreadable' && !src.channelUrl && src.telegram.length === 0) return 'profile-unreadable'
-  if (!src.channelUrl && src.telegram.length === 0) {
+  if (s.profile === 'unreadable' && !hasAnySource(src)) return 'profile-unreadable'
+  if (!hasAnySource(src) && r.status.posts !== 'read') {
     if (!src.hadSeeds) return 'bio-no-link'
     if (src.bioLinkState === 'failed') return 'bio-link-unreachable'
     return 'channel-not-found'
@@ -1160,6 +1078,61 @@ function pickFailure(r: TraceResult, src: CreatorSource): FailureCode | undefine
   // Penelusuran manual (tanpa video): tidak ada pencocokan.
   if (s.preset === 'dead') return 'preset-unreachable'
   return 'posts-inaccessible'
+}
+
+type ReadAll = {
+  posts: ChannelPost[]
+  counts: Partial<Record<SourceKind, number>>
+  urls: Partial<Record<SourceKind, string>>
+  pending: boolean // saluran WhatsApp baru, masih menunggu worker
+}
+
+// Baca semua sumber postingan milik kreator bersamaan. Satu sumber gagal tidak membatalkan yang lain.
+async function readAllSources(
+  src: CreatorSource,
+  handleName: string,
+  video: VideoInfo | undefined,
+  deadline: number,
+  diag: string[],
+  limit: number
+): Promise<ReadAll> {
+  const out: ReadAll = { posts: [], counts: {}, urls: {}, pending: false }
+  const add = (kind: SourceKind, url: string | undefined, got: ChannelPost[]) => {
+    if (got.length === 0) return
+    out.counts[kind] = (out.counts[kind] ?? 0) + got.length
+    if (url) out.urls[kind] ??= url
+    for (const p of got) if (!out.posts.some((x) => x.id === p.id)) out.posts.push(p)
+  }
+  const jobs: Promise<void>[] = []
+  const run = (label: string, fn: () => Promise<void>) =>
+    jobs.push(fn().catch((e) => void diag.push(`${label}: gagal dibaca (${e instanceof Error ? e.message : 'error'})`)))
+
+  if (src.channelUrl) {
+    const url = src.channelUrl
+    run('WhatsApp', async () => {
+      const wa = await readWhatsAppPosts(url, { limit })
+      diag.push(`Postingan Saluran WhatsApp (Supabase): ${wa.note}`)
+      if (wa.state === 'registered' || wa.state === 'pending') out.pending = true
+      add('whatsapp', url, wa.posts)
+    })
+  }
+  for (const tg of src.telegram) {
+    run('Telegram', async () => add('telegram', `https://t.me/s/${tg}`, await readTelegramPosts(tg, video, deadline, diag, video ? 3 : 1)))
+  }
+  // YouTube: channel yang ditautkan kreator dipercaya; tebakan dari nama pengguna harus terbukti menautkan balik ke TikTok kreator.
+  const yt = src.youtube.length > 0 ? src.youtube.map((ref) => ({ ref, verify: false })) : [{ ref: youtubeGuessFromHandle(handleName), verify: true }]
+  for (const { ref, verify } of yt) {
+    run('YouTube', async () => {
+      const r = await readYoutubeSource(ref, { tiktokHandle: handleName, requireVerified: verify })
+      diag.push(r.note)
+      add('youtube', r.channelId ? `https://www.youtube.com/channel/${r.channelId}` : ref.pageUrl, r.posts)
+    })
+  }
+  add('web', src.pages[0]?.url, src.pages)
+
+  const left = Math.max(1500, deadline - Date.now() - 4500)
+  await withTimeout(Promise.all(jobs).then(() => undefined), left, undefined)
+  return out
 }
 
 async function replayProgress(r: TraceResult, progress: TraceProgress) {
@@ -1220,67 +1193,57 @@ export async function traceCreatorSource(
     diag,
     video,
     status,
+    sources: [
+      ...(src.channelUrl ? (['whatsapp'] as const) : []),
+      ...(src.telegram.length > 0 ? (['telegram'] as const) : []),
+      ...(src.youtube.length > 0 ? (['youtube'] as const) : []),
+      ...(src.pages.length > 0 ? (['web'] as const) : []),
+    ],
     presets: [],
     deadPresets: 0,
     unmatchedPresets: [],
   }
 
-  const hasSource = !!src.channelUrl || src.telegram.length > 0
   const finish = (ttl: number): TraceResult => {
     result.failure = pickFailure(result, src)
     resultCache.set(rkey, result, result.presets.length > 0 ? 30 * MIN : ttl)
     return result
   }
 
-  // Tidak ada saluran maupun sumber postingan: tahap 03 & 04 tidak bisa dijalankan.
-  if (!hasSource) {
-    await progress(3, 'skip')
-    await progress(4, 'skip')
-    status.posts = 'none'
-    // Tetap pakai link preset yang terbaca langsung dari link-in-bio (alur lama), tapi hanya sebagai
-    // hasil "dari halaman kreator" kalau ada.
-    return withCreatorLevel(result, video, diag, deadline, progress).then(() => finish(10 * MIN))
-  }
-
-  // 03 · Pencocokan video
+  // 03 · Pencocokan video. Semua sumber milik kreator dibaca bersamaan (WhatsApp, Telegram, YouTube, website),
+  // lalu postingan terbaik dari semuanya yang dipakai.
   let matchedPost: ChannelPost | undefined
-  let creatorPosts: ChannelPost[] = []
+  const creatorPosts: ChannelPost[] = []
   let failTtl = 10 * MIN // lama hasil gagal di-cache; dipendekkan kalau saluran baru menunggu worker
+  await progress(3, video ? 'run' : 'skip')
+  const canRead = src.profile === 'ok' || src.via === 'caption'
+  const read: ReadAll =
+    canRead && Date.now() < deadline - 4500
+      ? await readAllSources(src, handleName, video, deadline, diag, video ? 60 : 10)
+      : { posts: [], counts: {}, urls: {}, pending: false }
+  if (read.pending) failTtl = MIN
+  if (read.counts.youtube && !result.sources.includes('youtube')) result.sources.push('youtube')
+  const posts = read.posts
+  const sourceOf = (kind: SourceKind): NonNullable<TraceResult['postsSource']> => ({
+    kind,
+    url: read.urls[kind] ?? '',
+    count: read.counts[kind] ?? 0,
+  })
+  const firstKind = (Object.keys(read.counts) as SourceKind[])[0]
+  if (firstKind) result.postsSource = sourceOf(firstKind)
+
   if (video) {
-    await progress(3, 'run')
-    const posts: ChannelPost[] = []
-    // Sumber utama: postingan Saluran WhatsApp yang disimpan wa-worker di Supabase.
-    if (src.channelUrl && Date.now() < deadline - 4500) {
-      const wa = await readWhatsAppPosts(src.channelUrl, { limit: 60 })
-      diag.push(`Postingan Saluran WhatsApp (Supabase): ${wa.note}`)
-      if (wa.state === 'registered' || wa.state === 'pending') failTtl = MIN
-      if (wa.posts.length > 0) {
-        result.postsSource = { kind: 'whatsapp', url: src.channelUrl, count: wa.posts.length }
-        posts.push(...wa.posts)
-      }
-    }
-    // Cadangan: sumber publik lain milik kreator (Channel Telegram).
     if (posts.length === 0) {
-      for (const tg of src.telegram) {
-        if (Date.now() > deadline - 4500) break
-        const got = await readTelegramPosts(tg, video, deadline, diag)
-        if (got.length > 0 && !result.postsSource) result.postsSource = { kind: 'telegram', url: `https://t.me/s/${tg}`, count: got.length }
-        posts.push(...got)
-        if (posts.length > 0) break // satu sumber yang terbaca sudah cukup
-      }
-    }
-    if (posts.length === 0) {
-      status.posts = 'inaccessible'
-      diag.push(
-        src.channelUrl
-          ? 'Postingan: belum ada postingan Saluran WhatsApp di Supabase dan tidak ada sumber publik lain yang terbaca'
-          : 'Postingan: tidak ada sumber yang bisa dibaca'
-      )
+      status.posts = hasAnySource(src) ? 'inaccessible' : 'none'
+      diag.push('Postingan: tidak ada sumber yang bisa dibaca')
       await progress(3, 'fail')
     } else {
       status.posts = 'read'
       const enriched = await enrichPosts(posts, Math.min(6000, deadline - Date.now() - 4000), diag)
-      const outcome: MatchOutcome = await matchPosts(video, enriched, { deadline: deadline - 500, trust: src.channelUrl ? 1 : 0.9 })
+      const outcome: MatchOutcome = await matchPosts(video, enriched, {
+        deadline: deadline - 500,
+        trust: src.channelUrl && read.counts.whatsapp ? 1 : 0.9,
+      })
       diag.push(
         `Pencocokan: ${outcome.postsChecked} postingan · visual ${outcome.visualUsed ? 'dipakai' : 'tidak dipakai'} · hasil ${outcome.level}` +
           (outcome.best ? ` (${Math.round(outcome.best.score * 100)}%)` : '') +
@@ -1293,6 +1256,7 @@ export async function traceCreatorSource(
         const b = outcome.best
         matchedPost = b.post
         status.match = b.level === 'possible' ? 'possible' : 'matched'
+        result.postsSource = sourceOf(b.post.source === 'stored' ? 'whatsapp' : b.post.source)
         result.match = {
           level: b.level as 'exact' | 'confident' | 'possible',
           score: b.score,
@@ -1310,25 +1274,9 @@ export async function traceCreatorSource(
       }
     }
   } else {
-    await progress(3, 'skip')
     // Penelusuran manual: tanpa video, postingan terbaru dibaca hanya untuk mencari link preset kreator.
-    if (src.channelUrl && Date.now() < deadline - 4500) {
-      const wa = await readWhatsAppPosts(src.channelUrl, { limit: 10 })
-      diag.push(`Postingan Saluran WhatsApp (Supabase): ${wa.note}`)
-      if (wa.state === 'registered' || wa.state === 'pending') failTtl = MIN
-      if (wa.posts.length > 0) {
-        result.postsSource = { kind: 'whatsapp', url: src.channelUrl, count: wa.posts.length }
-        creatorPosts.push(...wa.posts)
-      }
-    }
-    if (creatorPosts.length === 0) {
-      for (const tg of src.telegram) {
-        if (Date.now() > deadline - 4500) break
-        creatorPosts.push(...(await readTelegramPosts(tg, undefined, deadline, diag, 1)))
-        if (creatorPosts.length > 0) break
-      }
-    }
-    status.posts = creatorPosts.length > 0 ? 'read' : src.channelUrl || src.telegram.length > 0 ? 'inaccessible' : 'none'
+    creatorPosts.push(...posts)
+    status.posts = creatorPosts.length > 0 ? 'read' : hasAnySource(src) ? 'inaccessible' : 'none'
   }
 
   // 04 · Penemuan preset
@@ -1359,7 +1307,7 @@ export async function traceCreatorSource(
       )
     }
   } else if (!video) {
-    for (const p of creatorPosts.slice(0, 6)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator' })
+    for (const p of creatorPosts.slice(0, 10)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator' })
     for (const u of splitLinks(src.links.join('\n')).preset) cands.push({ url: u, origin: 'creator' })
   }
   if (video && !matchedPost) {
@@ -1389,26 +1337,21 @@ export async function traceCreatorSource(
   return finish(failTtl)
 }
 
-// Tanpa saluran / sumber postingan: hanya link preset yang terbaca di link-in-bio (penelusuran manual),
-// atau daftar "belum terbukti cocok" (penelusuran dari video).
-async function withCreatorLevel(
-  result: TraceResult,
-  video: VideoInfo | undefined,
-  diag: string[],
-  deadline: number,
-  progress: TraceProgress
-): Promise<void> {
-  const found = splitLinks(result.links.join('\n')).preset
-  if (found.length === 0) return
-  if (video) {
-    result.unmatchedPresets = found.slice(0, 3)
-    return
+// Cadangan kalau API pencari video gagal: ambil nama kreator + deskripsi video dari oEmbed publik TikTok.
+export async function fetchTikTokOembed(url: string): Promise<VideoInfo | null> {
+  const pg = await fetchPage(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, isTikTok, {
+    ms: 6000,
+    accept: 'application/json',
+  })
+  if (!pg.text) return null
+  try {
+    const j = JSON.parse(pg.text) as Record<string, unknown>
+    const str = (k: string) => (typeof j[k] === 'string' && (j[k] as string).trim() ? (j[k] as string).trim() : undefined)
+    const author = (str('author_unique_id') ?? str('author_url')?.split('@').pop())?.replace(/^@+/, '')
+    if (!author || !isValidHandle(author)) return null
+    const id = (str('html') ?? '').match(/data-video-id="(\d{10,25})"/)?.[1] ?? videoIdFromUrl(url)
+    return { url, id, author, caption: str('title'), coverUrl: str('thumbnail_url') }
+  } catch {
+    return null
   }
-  const budget = Math.max(1500, Math.min(3500, deadline - Date.now() - 300))
-  const checked = await validatePresets(found.map((url) => ({ url, origin: 'creator' as const })), budget)
-  result.presets = checked.filter((p) => p.state !== 'dead')
-  result.deadPresets = checked.length - result.presets.length
-  result.status.preset = result.presets.some((p) => p.state === 'alive') ? 'found' : result.presets.length > 0 ? 'unverified' : 'dead'
-  diag.push(`Link preset dari link-in-bio: ${found.length}`)
-  await progress(4, result.presets.length > 0 ? 'done' : 'fail')
 }
