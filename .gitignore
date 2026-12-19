@@ -12,3 +12,4 @@ wa-worker/session*
 *.log
 .worker.lock
 wa-worker/debug*.mjs
+tsconfig.tsbuildinfo
