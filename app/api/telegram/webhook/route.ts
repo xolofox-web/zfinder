@@ -1338,7 +1338,7 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
   }
 
   // 02 · Sumber kreator (WhatsApp, Telegram, YouTube, website)
-  const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube', web: '🌐 Website', instagram: '📸 Instagram' } as const
+  const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube', web: '🌐 Website', instagram: '📸 Instagram', comment: '💬 Komentar' } as const
   if (r.sources.length > 0) {
     L.push(`📡 <b>Sumber</b>  ✅ ${r.sources.map((k) => SRC[k].replace(/^\S+\s/, '')).join(', ')}`)
     const fol = r.channelUrl ? traceFollowers(r.channelDescription) : undefined
