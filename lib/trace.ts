@@ -177,7 +177,7 @@ export function describeFailure(code: FailureCode, _handleName?: string): string
     case 'profile-unreadable':
       return 'Profil TikTok tidak bisa dibaca (akun privat atau diblokir TikTok).'
     case 'bio-no-link':
-      return 'Bio tidak punya tautan, jadi jejak ke saluran terputus.'
+      return 'Bio tidak punya tautan, dan pencarian lain (deskripsi, komentar kreator, web) belum menemukan sumbernya.'
     case 'bio-link-unreachable':
       return 'Tautan bio tidak bisa dibuka dari server. Coba lewat tombol di bawah.'
     case 'channel-not-found':
@@ -1529,6 +1529,32 @@ function mentionsTikTokHandle(text: string, handle: string): boolean {
   return new RegExp(`tiktok[^\\n]{0,60}@${h}(?![\\w.])|@${h}(?![\\w.])[^\\n]{0,60}tiktok`, 'i').test(text)
 }
 
+// Potongan isi balasan error dari API pencarian (mis. "Not enough credits"), supaya penyebab HTTP 4xx kelihatan di /tracedebug.
+async function errBody(res: Response): Promise<string> {
+  try {
+    const x = (await res.text()).replace(/\s+/g, ' ').trim().slice(0, 110)
+    return x ? ` · ${x}` : ''
+  } catch {
+    return ''
+  }
+}
+
+// Kata kunci tambahan dari video (lagu, hashtag) untuk pencarian web saat bio kosong. Maks. 2 supaya kuota API hemat.
+function keywordQueries(handle: string, video?: VideoInfo): string[] {
+  const q: string[] = []
+  const music = (video?.musicTitle ?? '').replace(/\s+/g, ' ').trim()
+  if (music.length >= 3 && !/^(original sound|suara asli|sonido original|som original)/i.test(music)) {
+    q.push(`"${music.slice(0, 60)}" "${handle}" alight motion preset`)
+  }
+  const tags = [...(video?.caption ?? '').matchAll(/#([\p{L}\p{N}_]{3,30})/gu)]
+    .map((m) => m[1])
+    .filter((x) => !/^(fyp|foryou|foryoupage|fypシ|fy|viral|xyzbca|trending|capcut)$/i.test(x))
+    .slice(0, 3)
+  if (tags.length > 0) q.push(`${tags.map((x) => '#' + x).join(' ')} "${handle}" alight motion preset`)
+  q.push(`"${handle}" alight motion xml download link`)
+  return q.slice(0, 2)
+}
+
 // Pencarian web resmi (opsional, diaktifkan lewat environment variable). Tanpa kunci API, bagian ini dilewati.
 async function webSearch(query: string, diag: string[]): Promise<string[]> {
   const brave = process.env.BRAVE_SEARCH_API_KEY
@@ -1546,7 +1572,7 @@ async function webSearch(query: string, diag: string[]): Promise<string[]> {
         cache: 'no-store',
       })
       if (!res.ok) {
-        diag.push(`Pencarian web (Tavily): HTTP ${res.status}`)
+        diag.push(`Pencarian web (Tavily): HTTP ${res.status}${await errBody(res)}`)
         return []
       }
       const j = (await res.json()) as { results?: { url?: string }[] }
@@ -1561,7 +1587,7 @@ async function webSearch(query: string, diag: string[]): Promise<string[]> {
         cache: 'no-store',
       })
       if (!res.ok) {
-        diag.push(`Pencarian web (Serper): HTTP ${res.status}`)
+        diag.push(`Pencarian web (Serper): HTTP ${res.status}${await errBody(res)}`)
         return []
       }
       const j = (await res.json()) as { organic?: { link?: string }[] }
@@ -1574,7 +1600,7 @@ async function webSearch(query: string, diag: string[]): Promise<string[]> {
         cache: 'no-store',
       })
       if (!res.ok) {
-        diag.push(`Pencarian web (Brave): HTTP ${res.status}`)
+        diag.push(`Pencarian web (Brave): HTTP ${res.status}${await errBody(res)}`)
         return []
       }
       const j = (await res.json()) as { web?: { results?: { url?: string }[] } }
@@ -1586,7 +1612,7 @@ async function webSearch(query: string, diag: string[]): Promise<string[]> {
         cache: 'no-store',
       })
       if (!res.ok) {
-        diag.push(`Pencarian web (Google CSE): HTTP ${res.status}`)
+        diag.push(`Pencarian web (Google CSE): HTTP ${res.status}${await errBody(res)}`)
         return []
       }
       const j = (await res.json()) as { items?: { link?: string }[] }
@@ -1600,7 +1626,7 @@ async function webSearch(query: string, diag: string[]): Promise<string[]> {
 
 // Kreator tidak menaruh tautan di bio / komentar / deskripsi: cari halamannya sendiri di situs lain memakai nama pengguna TikTok-nya
 // (link-in-bio, donasi, Telegram, dan pencarian web kalau diaktifkan). Hanya halaman yang menautkan balik ke TikTok kreator yang dipakai.
-async function probeByHandle(handle: string, diag: string[], deadline: number): Promise<string[]> {
+async function probeByHandle(handle: string, diag: string[], deadline: number, video?: VideoInfo): Promise<string[]> {
   if (!isValidHandle(handle)) return []
   const h = handle.toLowerCase()
   const cands = new Set<string>([
@@ -1612,6 +1638,7 @@ async function probeByHandle(handle: string, diag: string[], deadline: number): 
     await Promise.all([
       webSearch(`"${h}" tiktok alight motion preset`, diag),
       webSearch(`"@${h}" preset alight motion link`, diag),
+      ...keywordQueries(h, video).map((q) => webSearch(q, diag)),
     ])
   ).flat()
   let fromSearch = 0
@@ -1676,7 +1703,7 @@ export async function traceCreatorSource(
   // Belum ada sumber sama sekali: cari halaman kreator di situs lain lewat nama penggunanya.
   let probed = false
   if (!hasAnySource(src) && opts.text === undefined && isValidHandle(handleName) && Date.now() < deadline - 12_000) {
-    const urls = await probeByHandle(handleName, xdiag, t0 + 22_000)
+    const urls = await probeByHandle(handleName, xdiag, t0 + 22_000, video)
     if (urls.length > 0) {
       probed = true
       src = await expandFromVideo(src, { links: urls, presets: [], texts: [], fromComments: false }, xdiag, t0 + 27_000)
