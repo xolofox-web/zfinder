@@ -14,6 +14,7 @@ import {
   profileFromUrl,
   describeFailure,
   videoInfoFromApi,
+  fetchTikTokOembed,
   type StepState,
   type TraceResult,
   type VideoInfo,
@@ -188,6 +189,10 @@ async function withRetry<T>(fn: () => Promise<T>): Promise<T> {
 // Pesan error untuk pengguna: detail teknis (Supabase, dll) hanya dilihat admin.
 function userFacingError(e: unknown, chatId: number): string {
   const msg = e instanceof Error ? e.message : 'Terjadi kesalahan sistem'
+  // Timeout / koneksi putus ke server pencari: pesan teknisnya ("This operation was aborted") tidak berguna bagi pengguna.
+  if (/aborted|timeout|timed out|fetch failed|econn|etimedout/i.test(msg)) {
+    return 'Server pencari sedang lambat atau tidak merespons. Coba kirim ulang link-nya sebentar lagi.'
+  }
   if (ADMIN_IDS.has(chatId)) return msg
   return /\[bot-store\]|supabase|schema cache|postgrest|jwt/i.test(msg)
     ? 'Terjadi gangguan sementara. Coba lagi beberapa saat lagi.'
@@ -1009,7 +1014,19 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
   if (found) {
     side.push(store.incr('cache_hit').catch(() => undefined))
   } else {
-    found = await withRetry(() => findPresets(base, videoUrl))
+    try {
+      found = await withRetry(() => findPresets(base, videoUrl))
+    } catch (e) {
+      // API pencari gagal / timeout: jangan berhenti. Ambil nama kreator dari oEmbed TikTok lalu langsung telusuri sumbernya.
+      console.error('[webhook] findPresets gagal, memakai penelusuran langsung', e)
+      const vi = await fetchTikTokOembed(videoUrl).catch(() => null)
+      deleteStatus(chatId, await statusIdP)
+      if (!vi?.author) throw e
+      await sendMessage(chatId, `⚠️ <b>Server pencari lambat</b>\n╰ Langsung menelusuri sumber <b>@${escapeHtml(vi.author)}</b>.`).catch(() => undefined)
+      await traceCreator(chatId, vi.author, { video: vi })
+      await Promise.all(side)
+      return
+    }
     side.push(store.setFindCache(videoUrl, found as unknown as FindResult).catch(() => undefined))
   }
   const { video, presets: all } = found
@@ -1272,6 +1289,7 @@ function traceButtons(name: string, r: TraceResult, videoUrl?: string): Btn[][] 
   pair(link('▶️ Video', videoUrl), link('👤 Profil', `https://www.tiktok.com/@${name}`))
   pair(link('📢 Saluran', r.channelUrl), link('📌 Postingan', r.match?.postUrl))
   if (r.postsSource?.kind === 'youtube') pair(link('▶️ Channel YouTube', r.postsSource.url))
+  if (r.postsSource?.kind === 'telegram') pair(link('✈️ Channel Telegram', r.postsSource.url.replace('/s/', '/')))
   pair(link('🎞 Buka Preset', r.presets[0]?.url))
   pair(link('🔗 Link Bio', r.bioLink))
   for (const l of r.extra.filter(urlOk).slice(0, 2)) rows.push([{ text: linkLabel(l), url: l }])
@@ -1318,15 +1336,15 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
     }
   }
 
-  // 02 · Saluran WhatsApp
-  if (r.channelUrl) {
-    L.push(`📢 <b>Saluran</b>  ✅ ${r.channelName ? cutText(escapeHtml(r.channelName), 36) : 'Ditemukan'}`)
-    const fol = traceFollowers(r.channelDescription)
-    if (fol) L.push(`    ╰ 👥 ${escapeHtml(fol)} pengikut`)
-  } else if (r.postsSource) {
-    L.push(`📢 <b>Sumber</b>  ✅ ${r.postsSource.kind === 'youtube' ? 'Channel YouTube' : 'Channel Telegram'}`)
+  // 02 · Sumber kreator (WhatsApp, Telegram, YouTube, website)
+  const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube', web: '🌐 Website' } as const
+  if (r.sources.length > 0) {
+    L.push(`📡 <b>Sumber</b>  ✅ ${r.sources.map((k) => SRC[k].replace(/^\S+\s/, '')).join(', ')}`)
+    const fol = r.channelUrl ? traceFollowers(r.channelDescription) : undefined
+    const nm = r.channelUrl && r.channelName ? cutText(escapeHtml(r.channelName), 36) : ''
+    if (nm || fol) L.push(`    ╰ 📢 ${[nm, fol ? `${escapeHtml(fol)} pengikut` : ''].filter(Boolean).join('  ·  ')}`)
   } else {
-    L.push(`📢 <b>Saluran</b>  ${s.profile === 'ok' || r.via === 'caption' ? '❌ Tidak ditemukan' : '➖ Dilewati'}`)
+    L.push(`📡 <b>Sumber</b>  ${s.profile === 'ok' || r.via === 'caption' ? '❌ Tidak ditemukan' : '➖ Dilewati'}`)
   }
 
   // 03 · Pencocokan video
@@ -1343,10 +1361,7 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
     )
     const bits: string[] = []
     if (m.postedAt) bits.push(`📅 ${new Date(m.postedAt).toLocaleDateString('id-ID', WIB)}`)
-    if (r.postsSource) {
-      const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube' } as const
-      bits.push(SRC[r.postsSource.kind])
-    }
+    if (r.postsSource) bits.push(SRC[r.postsSource.kind])
     if (bits.length > 0) L.push(`    ╰ ${bits.join('  ·  ')}`)
     if (m.ambiguous) L.push('    ╰ ⚠️ Ada postingan lain yang mirip')
   } else {
