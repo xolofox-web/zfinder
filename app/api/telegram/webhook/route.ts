@@ -1403,19 +1403,37 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
 
 // Admin: jalankan penelusuran dan tampilkan catatan teknis tiap langkah.
 async function traceDebug(chatId: number, arg: string) {
-  const name = parseProfileInput(arg)
+  // Bisa @username (penelusuran profil) atau link video (penelusuran penuh: komentar, kata kunci lagu/hashtag, pencocokan).
+  const vurl = arg.match(/https?:\/\/\S+/i)?.[0]
+  let video: VideoInfo | undefined
+  let name: string | null = null
+  if (vurl && !profileFromUrl(vurl)) {
+    const g = guardVideoUrl(arg)
+    if (!g.ok) {
+      await sendMessage(chatId, g.message)
+      return
+    }
+    video = (await fetchTikTokOembed(g.url).catch(() => null)) ?? undefined
+    name = traceHandle(video?.author) ?? null
+    if (!video || !name) {
+      await sendMessage(chatId, '⚠️ Video tidak bisa dibaca (oEmbed TikTok gagal). Coba <code>/tracedebug @username</code>.')
+      return
+    }
+  } else {
+    name = parseProfileInput(arg)
+  }
   if (!name) {
-    await sendMessage(chatId, '⚠️ Format: <code>/tracedebug @username</code>')
+    await sendMessage(chatId, '⚠️ Format: <code>/tracedebug @username</code> atau <code>/tracedebug https://vt.tiktok.com/...</code>')
     return
   }
   const t0 = Date.now()
-  const r = await traceCreatorSource(name)
+  const r = await traceCreatorSource(name, undefined, video)
   const secs = ((Date.now() - t0) / 1000).toFixed(1)
   const presetCount = splitLinks(r.links.join('\n')).preset.length
   const lines = [
-    `🛠 <b>Debug penelusuran @${escapeHtml(name)}</b> (${secs} dtk)`,
+    `🛠 <b>Debug penelusuran @${escapeHtml(name)}</b> (${secs} dtk)${video ? ' · mode video' : ''}`,
     `Profil: <b>${r.profile}</b>${r.via ? ` · via ${r.via}` : ''}`,
-    ...r.diag.map((d) => `• ${escapeHtml(d)}`),
+    ...[...new Set(r.diag)].map((d) => `• ${escapeHtml(d)}`),
     `Status: ${escapeHtml(JSON.stringify(r.status))}${r.failure ? ` · failure: ${r.failure}` : ''}`,
     `Link terbaca: ${r.links.length} · link preset Alight: ${presetCount}`,
   ]
