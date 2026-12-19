@@ -1,0 +1,14 @@
+node_modules
+.next
+.env
+.env.*
+wa-worker/node_modules
+wa-worker/.env
+wa-worker/auth*
+wa-worker/session*
+.babelrc
+*.bak
+*.bak[0-9]
+*.log
+.worker.lock
+wa-worker/debug*.mjs
