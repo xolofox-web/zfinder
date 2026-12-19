@@ -1855,9 +1855,27 @@ export async function traceCreatorSource(
     const found = extractPresetUrls(matchedPost)
     for (const u of found.preset) cands.push({ url: u, origin: 'post' })
     for (const u of vseeds.presets) cands.push({ url: u, origin: 'post' })
+    // Preset tidak ada di postingan yang cocok: kreator sering menaruhnya di postingan terpisah
+    // pada saluran yang sama (beberapa jam sesudah video). Cari di situ dulu.
+    const mp = matchedPost
+    if (cands.length === 0 && mp.postedAt) {
+      const t1 = mp.postedAt
+      const chan = mp.id.split('/')[0]
+      const near = posts
+        .filter((p) => p.id.split('/')[0] === chan && p.id !== mp.id && !!p.postedAt && p.postedAt >= t1 - 3_600_000 && p.postedAt <= t1 + 3 * 86_400_000)
+        .sort((a, b) => (a.postedAt ?? 0) - (b.postedAt ?? 0))
+      for (const p of near) {
+        const pr = extractPresetUrls(p).preset
+        if (pr.length === 0) continue
+        for (const u of pr) cands.push({ url: u, origin: 'post' })
+        const jam = Math.round(((p.postedAt ?? t1) - t1) / 3_600_000)
+        diag.push('Link preset tidak ada di postingan yang cocok; diambil dari postingan lain di saluran yang sama (' + jam + ' jam dari postingan yang cocok): ' + p.id)
+        break
+      }
+    }
     // Postingan sering hanya menautkan halaman perantara milik kreator (halaman unduhan, website, video YouTube, saluran lain).
     // Tautan itu dibuka terus sampai 2 tingkat, sampai ketemu link preset Alight Motion.
-    const hops = found.other
+    const hops = [...new Set([...found.other, ...vseeds.links])]
       .filter((l) => {
         const h = hostOf(l)
         return !!h && (!isNoise(l) || !!findChannel(l) || isWaGroup(l)) && !/(^|\.)(drive|docs)\.google\.com$/.test(h)
