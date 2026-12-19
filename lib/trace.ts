@@ -1187,11 +1187,13 @@ async function readCreatorComments(video: VideoInfo, author: string, diag: strin
     .slice(0, 4)
   for (const c of withReplies) {
     await sleep(1100)
-    const r = await call(`comment/reply?url=${encodeURIComponent(target)}&comment_id=${encodeURIComponent(String(c.id))}&count=50&cursor=0`)
+    const vid = video.id ? `&video_id=${encodeURIComponent(video.id)}` : ''
+    const r = await call(`comment/reply?url=${encodeURIComponent(target)}${vid}&comment_id=${encodeURIComponent(String(c.id))}&count=50&cursor=0`)
     const replies = ((r?.comments as Cm[] | undefined) ?? []).filter((x) => typeof x === 'object' && x)
     for (const x of replies) if (uid(x) === me && x.text) texts.push(x.text)
   }
   diag.push(`Komentar & balasan kreator (@${author}): ${texts.length}`)
+  if (texts.length > 0) diag.push(`Isi komentar kreator: ${texts.slice(0, 3).map((x) => x.replace(/\s+/g, ' ').slice(0, 90)).join(' | ')}`)
   return texts
 }
 
@@ -1544,14 +1546,14 @@ function keywordQueries(handle: string, video?: VideoInfo): string[] {
   const q: string[] = []
   const music = (video?.musicTitle ?? '').replace(/\s+/g, ' ').trim()
   if (music.length >= 3 && !/^(original sound|suara asli|sonido original|som original)/i.test(music)) {
-    q.push(`"${music.slice(0, 60)}" "${handle}" alight motion preset`)
+    q.push(`${music.slice(0, 60)} ${handle} alight motion preset`)
   }
   const tags = [...(video?.caption ?? '').matchAll(/#([\p{L}\p{N}_]{3,30})/gu)]
     .map((m) => m[1])
     .filter((x) => !/^(fyp|foryou|foryoupage|fypシ|fy|viral|xyzbca|trending|capcut)$/i.test(x))
     .slice(0, 3)
-  if (tags.length > 0) q.push(`${tags.map((x) => '#' + x).join(' ')} "${handle}" alight motion preset`)
-  q.push(`"${handle}" alight motion xml download link`)
+  if (tags.length > 0) q.push(`${tags.join(' ')} ${handle} alight motion preset`)
+  q.push(`${handle} alight motion xml download`)
   return q.slice(0, 2)
 }
 
@@ -1636,8 +1638,8 @@ async function probeByHandle(handle: string, diag: string[], deadline: number, v
   ])
   const searched = (
     await Promise.all([
-      webSearch(`"${h}" tiktok alight motion preset`, diag),
-      webSearch(`"@${h}" preset alight motion link`, diag),
+      webSearch(`${h} tiktok alight motion preset`, diag),
+      webSearch(`${h} preset alight motion link`, diag),
       ...keywordQueries(h, video).map((q) => webSearch(q, diag)),
     ])
   ).flat()
