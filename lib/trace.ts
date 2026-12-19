@@ -1513,6 +1513,133 @@ async function replayProgress(r: TraceResult, progress: TraceProgress) {
 
 // ---------- alur utama ----------
 
+
+// ---------- penjelajahan lintas situs lewat nama pengguna ----------
+
+// Situs link-in-bio / dukungan kreator yang alamatnya memakai nama pengguna.
+const PROBE_PATHS = [
+  'linktr.ee', 'bio.link', 'lnk.bio', 'beacons.ai', 'campsite.bio', 'solo.to', 'taplink.cc', 'heylink.me',
+  'lynk.id', 'stan.store', 'direct.me', 'saweria.co', 'trakteer.id', 'sociabuzz.com', 'ko-fi.com',
+]
+
+// Halaman dianggap milik kreator ini hanya kalau menautkan balik ke TikTok-nya (bukan sekadar nama yang sama).
+function mentionsTikTokHandle(text: string, handle: string): boolean {
+  const h = handle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (new RegExp(`tiktok\\.com/@${h}(?![\\w.])`, 'i').test(text)) return true
+  return new RegExp(`tiktok[^\\n]{0,60}@${h}(?![\\w.])|@${h}(?![\\w.])[^\\n]{0,60}tiktok`, 'i').test(text)
+}
+
+// Pencarian web resmi (opsional, diaktifkan lewat environment variable). Tanpa kunci API, bagian ini dilewati.
+async function webSearch(query: string, diag: string[]): Promise<string[]> {
+  const brave = process.env.BRAVE_SEARCH_API_KEY
+  const gKey = process.env.GOOGLE_CSE_KEY
+  const gCx = process.env.GOOGLE_CSE_CX
+  const tavily = process.env.TAVILY_API_KEY
+  const serper = process.env.SERPER_API_KEY
+  try {
+    if (tavily) {
+      const res = await fetch('https://api.tavily.com/search', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tavily}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ query, max_results: 10 }),
+        signal: AbortSignal.timeout(6000),
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        diag.push(`Pencarian web (Tavily): HTTP ${res.status}`)
+        return []
+      }
+      const j = (await res.json()) as { results?: { url?: string }[] }
+      return (j.results ?? []).map((r) => r.url ?? '').filter(Boolean)
+    }
+    if (serper) {
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        headers: { 'X-API-KEY': serper, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ q: query, num: 10 }),
+        signal: AbortSignal.timeout(6000),
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        diag.push(`Pencarian web (Serper): HTTP ${res.status}`)
+        return []
+      }
+      const j = (await res.json()) as { organic?: { link?: string }[] }
+      return (j.organic ?? []).map((r) => r.link ?? '').filter(Boolean)
+    }
+    if (brave) {
+      const res = await fetch(`https://api.search.brave.com/res/v1/web/search?count=10&q=${encodeURIComponent(query)}`, {
+        headers: { 'X-Subscription-Token': brave, Accept: 'application/json' },
+        signal: AbortSignal.timeout(4500),
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        diag.push(`Pencarian web (Brave): HTTP ${res.status}`)
+        return []
+      }
+      const j = (await res.json()) as { web?: { results?: { url?: string }[] } }
+      return (j.web?.results ?? []).map((r) => r.url ?? '').filter(Boolean)
+    }
+    if (gKey && gCx) {
+      const res = await fetch(`https://www.googleapis.com/customsearch/v1?key=${gKey}&cx=${gCx}&num=10&q=${encodeURIComponent(query)}`, {
+        signal: AbortSignal.timeout(4500),
+        cache: 'no-store',
+      })
+      if (!res.ok) {
+        diag.push(`Pencarian web (Google CSE): HTTP ${res.status}`)
+        return []
+      }
+      const j = (await res.json()) as { items?: { link?: string }[] }
+      return (j.items ?? []).map((r) => r.link ?? '').filter(Boolean)
+    }
+  } catch (e) {
+    diag.push(`Pencarian web gagal (${e instanceof Error ? e.message : 'error'})`)
+  }
+  return []
+}
+
+// Kreator tidak menaruh tautan di bio / komentar / deskripsi: cari halamannya sendiri di situs lain memakai nama pengguna TikTok-nya
+// (link-in-bio, donasi, Telegram, dan pencarian web kalau diaktifkan). Hanya halaman yang menautkan balik ke TikTok kreator yang dipakai.
+async function probeByHandle(handle: string, diag: string[], deadline: number): Promise<string[]> {
+  if (!isValidHandle(handle)) return []
+  const h = handle.toLowerCase()
+  const cands = new Set<string>([
+    ...PROBE_PATHS.map((d) => `https://${d}/${h}`),
+    `https://${h.replace(/[._]/g, '-')}.carrd.co`,
+    `https://t.me/s/${h}`,
+  ])
+  const searched = (
+    await Promise.all([
+      webSearch(`"${h}" tiktok alight motion preset`, diag),
+      webSearch(`"@${h}" preset alight motion link`, diag),
+    ])
+  ).flat()
+  let fromSearch = 0
+  for (const u of searched) {
+    if (isNoise(u) || isNoCrawl(hostOf(u)) || cands.has(u)) continue
+    cands.add(u)
+    fromSearch++
+  }
+  const ok: string[] = []
+  let tried = 0
+  const left = Math.max(2500, deadline - Date.now())
+  await withTimeout(
+    Promise.all(
+      [...cands].map(async (u) => {
+        const pg = await fetchPage(u, () => true, { ms: 3500, hops: 2 })
+        tried++
+        if (!pg.text) return
+        const raw = pg.text
+        if (mentionsTikTokHandle(raw, h) || (u.startsWith('https://t.me/') && mentionsTikTokHandle(raw, h))) ok.push(u.replace('https://t.me/s/', 'https://t.me/'))
+      })
+    ),
+    left,
+    undefined
+  )
+  diag.push(`Cari lewat nama pengguna: ${cands.size} alamat dicoba (${fromSearch} dari pencarian web), ${ok.length} terbukti milik kreator`)
+  return ok.slice(0, 4)
+}
+
 export async function traceCreatorSource(
   handleName: string,
   progress: TraceProgress = () => undefined,
@@ -1545,6 +1672,16 @@ export async function traceCreatorSource(
     vseeds = await videoSeeds(video, handleName, xdiag, t0 + 22_000)
     src = await expandFromVideo(src0, vseeds, xdiag, t0 + 26_000)
     if (hasAnySource(src) && !hasAnySource(src0)) await progress(2, 'done')
+  }
+  // Belum ada sumber sama sekali: cari halaman kreator di situs lain lewat nama penggunanya.
+  let probed = false
+  if (!hasAnySource(src) && opts.text === undefined && isValidHandle(handleName) && Date.now() < deadline - 12_000) {
+    const urls = await probeByHandle(handleName, xdiag, t0 + 22_000)
+    if (urls.length > 0) {
+      probed = true
+      src = await expandFromVideo(src, { links: urls, presets: [], texts: [], fromComments: false }, xdiag, t0 + 27_000)
+      if (hasAnySource(src)) await progress(2, 'done')
+    }
   }
   const diag = [...src0.diag, ...xdiag]
   const platform = opts.text !== undefined ? 'link' : video ? platformOf(video.url) : 'tiktok'
@@ -1626,7 +1763,7 @@ export async function traceCreatorSource(
       const enriched = await enrichPosts(posts, Math.min(6000, deadline - Date.now() - 4000), diag)
       const outcome: MatchOutcome = await matchPosts(video, enriched, {
         deadline: deadline - 500,
-        trust: src.channelUrl && read.counts.whatsapp ? 1 : 0.9,
+        trust: probed ? 0.8 : src.channelUrl && read.counts.whatsapp ? 1 : 0.9,
       })
       diag.push(
         `Pencocokan: ${outcome.postsChecked} postingan · visual ${outcome.visualUsed ? 'dipakai' : 'tidak dipakai'} · hasil ${outcome.level}` +
