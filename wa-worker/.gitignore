@@ -1,0 +1,9 @@
+node_modules/
+.env
+auth/
+auth*/
+tes*.mjs
+debug*.mjs
+*.bak*
+worker.log
+.worker.lock

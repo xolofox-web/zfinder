@@ -129,7 +129,7 @@ const jidToCode = new Map()
 const liveTimers = new Map()
 
 // ---------- operasi saluran ----------
-async function fetchRecent(code, jid) {
+async function fetchRecentLama(code, jid) {
   // Bentuk argumen newsletterFetchMessages berbeda antarversi Baileys: coba beberapa.
   const attempts = [
     () => sock.newsletterFetchMessages('jid', jid, FETCH_COUNT),
@@ -175,10 +175,10 @@ async function activate(row) {
   } catch (e) {
     log(`follow ${row.code}: ${e?.message ?? e} (dilanjutkan)`)
   }
-  await sb.from('wa_channels').update({ jid, name: meta.name ?? null, description: meta.description ?? null }).eq('code', row.code)
+  await sb.from('wa_channels').update({ jid, name: (meta.name ?? meta.thread_metadata?.name?.text) ?? null, description: (meta.description ?? meta.thread_metadata?.description?.text) ?? null }).eq('code', row.code)
   jidToCode.set(jid, row.code)
   const n = await pollChannel(row.code, jid)
-  log(`saluran "${meta.name ?? row.code}" aktif, ${n} postingan disimpan`)
+  log(`saluran "${(meta.name ?? meta.thread_metadata?.name?.text) ?? row.code}" aktif, ${n} postingan disimpan`)
 }
 
 async function markError(code, e) {
@@ -336,3 +336,24 @@ connect().catch((e) => {
   console.error('gagal memulai:', e)
   process.exit(1)
 })
+
+// Baileys 7.x: newsletterFetchMessages sekarang mengirim "message_updates" (view/reaksi), bukan isi postingan.
+// Pakai stanza "messages" langsung, lalu urai sendiri.
+async function fetchRecent(code, jid) {
+  const res = await sock.query({
+    tag: 'iq',
+    attrs: { id: 'zf' + Math.random().toString(36).slice(2, 8), type: 'get', xmlns: 'newsletter', to: 's.whatsapp.net' },
+    content: [{ tag: 'messages', attrs: { type: 'jid', jid, count: String(FETCH_COUNT) } }]
+  })
+  const box = lib.getBinaryNodeChild(res, 'messages')
+  return lib.getAllBinaryNodeChildren(box).map((n) => {
+    const pt = lib.getBinaryNodeChild(n, 'plaintext')
+    let message
+    try { if (pt?.content) message = lib.proto.Message.decode(pt.content) } catch (e) { message = undefined }
+    return {
+      server_id: n.attrs.server_id,
+      views: Number(lib.getBinaryNodeChild(n, 'views_count')?.attrs?.count ?? 0),
+      message: { key: { remoteJid: jid, fromMe: false, id: n.attrs.id }, messageTimestamp: Number(n.attrs.t), message }
+    }
+  })
+}
