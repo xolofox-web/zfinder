@@ -10,14 +10,37 @@
 import * as baileys from '@whiskeysockets/baileys'
 import { createClient } from '@supabase/supabase-js'
 import pino from 'pino'
+import fs from 'node:fs'
+
+// ---------- kunci: hanya satu worker per folder ----------
+// Dua worker memakai nomor yang sama akan saling menendang (kode 440) tanpa henti.
+const LOCK = '.worker.lock'
+try {
+  const old = Number(fs.readFileSync(LOCK, 'utf8'))
+  if (old && old !== process.pid) {
+    try {
+      process.kill(old, 0) // 0 = cek saja, proses masih hidup?
+      console.error(`Worker lain sudah jalan (PID ${old}). Hentikan dulu: sh zf.sh stop`)
+      process.exit(3)
+    } catch (e) {
+      if (e?.code === 'EPERM') process.exit(3)
+    }
+  }
+} catch {}
+fs.writeFileSync(LOCK, String(process.pid))
+const unlock = () => {
+  try {
+    if (Number(fs.readFileSync(LOCK, 'utf8')) === process.pid) fs.unlinkSync(LOCK)
+  } catch {}
+}
+process.on('exit', unlock)
+for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(sig, () => process.exit(0))
 
 // ---------- konfigurasi ----------
 const { SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, WA_PHONE } = process.env
 const POLL_MIN = Math.max(1, Number(process.env.POLL_MIN ?? 3)) // jeda baca ulang tiap saluran (menit)
 const FETCH_COUNT = Math.max(5, Math.min(Number(process.env.FETCH_COUNT ?? 30), 100)) // postingan per pembacaan
 const RETRY_ERROR_MIN = 10
-const ACTIVE_DAYS = Math.max(1, Number(process.env.ACTIVE_DAYS ?? 14)) // saluran yang tidak diminta bot selama ini berhenti dipantau
-const TICK_SEC = Math.max(2, Number(process.env.TICK_SEC ?? 3)) // jeda cek saluran baru (detik)
 
 if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
   console.error('SUPABASE_URL dan SUPABASE_SERVICE_ROLE_KEY wajib diisi di .env')
@@ -25,6 +48,7 @@ if (!SUPABASE_URL || !SUPABASE_SERVICE_ROLE_KEY) {
 }
 
 const log = (...a) => console.log(new Date().toISOString().slice(11, 19), ...a)
+let replaced = 0
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const sb = createClient(SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, { auth: { persistSession: false } })
 
@@ -164,12 +188,10 @@ async function tick() {
   if (!online || ticking) return
   ticking = true
   try {
-    const { data: rows, error } = await sb.from('wa_channels').select('code,jid,status,last_tried_at,last_synced_at,requested_at')
+    const { data: rows, error } = await sb.from('wa_channels').select('code,jid,status,last_tried_at,last_synced_at')
     if (error) throw new Error(error.message)
     const now = Date.now()
-    // Saluran baru (pending) diproses lebih dulu supaya bot tidak menunggu lama.
-    const list = [...(rows ?? [])].sort((a, b) => (a.status === 'pending' ? 0 : 1) - (b.status === 'pending' ? 0 : 1))
-    for (const r of list) {
+    for (const r of rows ?? []) {
       if (!online) break
       try {
         if (r.jid) jidToCode.set(r.jid, r.code)
@@ -177,8 +199,6 @@ async function tick() {
           await activate(r)
         } else if (r.status === 'error') {
           if (now - Date.parse(r.last_tried_at ?? 0) >= RETRY_ERROR_MIN * 60_000) await activate(r)
-        } else if (now - Date.parse(r.requested_at ?? 0) > ACTIVE_DAYS * 86_400_000) {
-          // tidak ada yang meminta saluran ini lagi: lewati (hemat baterai & kuota)
         } else if (now - Date.parse(r.last_synced_at ?? 0) >= POLL_MIN * 60_000) {
           const n = await pollChannel(r.code, r.jid)
           log(`saluran ${r.code}: ${n} postingan dibaca`)
@@ -186,7 +206,7 @@ async function tick() {
       } catch (e) {
         await markError(r.code, e)
       }
-      if (r.status !== 'pending') await sleep(1500) // pelan-pelan antar saluran (saluran baru langsung)
+      await sleep(1500) // pelan-pelan antar saluran
     }
   } catch (e) {
     log('tick gagal:', e?.message ?? e)
@@ -237,8 +257,9 @@ async function connect() {
   s.ev.on('connection.update', ({ connection, lastDisconnect }) => {
     if (connection === 'open') {
       online = true
+      replaced = 0
       log('tersambung ke WhatsApp')
-      if (!timer) timer = setInterval(tick, TICK_SEC * 1000)
+      if (!timer) timer = setInterval(tick, 30_000)
       tick()
     }
     if (connection === 'close') {
@@ -247,6 +268,17 @@ async function connect() {
       if (status === DisconnectReason.loggedOut) {
         log('Perangkat dikeluarkan dari WhatsApp. Hapus folder auth/ lalu login ulang.')
         process.exit(2)
+      }
+      if (status === 440) {
+        // Sesi diambil perangkat/worker lain dengan nomor yang sama. Menyambung ulang hanya memperparah.
+        replaced++
+        if (replaced >= 3) {
+          log('Sesi diambil worker/perangkat lain (440) 3x berturut-turut. Pastikan hanya SATU worker yang jalan (sh zf.sh stop), lalu jalankan lagi.')
+          process.exit(3)
+        }
+        log(`koneksi putus (440), coba lagi ${replaced}/3 dalam 15 detik...`)
+        setTimeout(() => connect().catch((e) => log('connect gagal:', e?.message ?? e)), 15_000)
+        return
       }
       log(`koneksi putus (${status ?? '?'}), menyambung ulang...`)
       setTimeout(() => connect().catch((e) => log('connect gagal:', e?.message ?? e)), 3000)
