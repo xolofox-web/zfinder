@@ -71,7 +71,7 @@ Gunakan perintah Stop untuk menghentikan sesi pencarian. Jika ingin menggunakann
 Tekan ⭐ di bawah preset untuk menyimpannya. Buka lagi lewat menu Favorit atau Riwayat, atau lihat yang sedang ramai di Populer. Punya masukan? Kirim /saran.
 
 🧭 <b>PENELUSURAN OTOMATIS</b>
-Kalau videonya tidak mencantumkan preset, ZFinder menelusuri profil kreator sampai Saluran WhatsApp-nya. Mau langsung ke profil? Kirim <code>/telusuri @username</code> atau tempel link profil TikTok-nya. Lihat alurnya lewat /alur.
+Kalau videonya tidak mencantumkan preset, ZFinder menelusuri profil kreator sampai Saluran WhatsApp, Channel YouTube, Instagram, atau halaman website yang dibagikannya — termasuk membuka tautan perantara sampai 2 tingkat kalau perlu. Mau langsung ke profil? Kirim <code>/telusuri @username</code> atau tempel link profil TikTok-nya. Lihat alurnya lewat /alur.
 
 💖 <b>DUKUNG ZFINDER</b>
 ZFinder gratis dipakai. Kalau terbantu, kamu bisa berdonasi lewat /donasi. Sifatnya sukarela.
@@ -1290,8 +1290,9 @@ function traceButtons(name: string, r: TraceResult, videoUrl?: string): Btn[][] 
   pair(link('📢 Saluran', r.channelUrl), link('📌 Postingan', r.match?.postUrl))
   if (r.postsSource?.kind === 'youtube') pair(link('▶️ Channel YouTube', r.postsSource.url))
   if (r.postsSource?.kind === 'telegram') pair(link('✈️ Channel Telegram', r.postsSource.url.replace('/s/', '/')))
+  if (r.postsSource?.kind === 'instagram') pair(link('📸 Instagram', r.postsSource.url))
   pair(link('🎞 Buka Preset', r.presets[0]?.url))
-  pair(link('🔗 Link Bio', r.bioLink))
+  pair(link('🔗 Link Bio', r.bioLink), link('👥 Grup WhatsApp', r.waGroupUrl))
   for (const l of r.extra.filter(urlOk).slice(0, 2)) rows.push([{ text: linkLabel(l), url: l }])
   rows.push([TRACE_INFO_BTN])
   return rows
@@ -1337,12 +1338,14 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
   }
 
   // 02 · Sumber kreator (WhatsApp, Telegram, YouTube, website)
-  const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube', web: '🌐 Website' } as const
+  const SRC = { whatsapp: '📢 WhatsApp', telegram: '✈️ Telegram', youtube: '▶️ YouTube', web: '🌐 Website', instagram: '📸 Instagram' } as const
   if (r.sources.length > 0) {
     L.push(`📡 <b>Sumber</b>  ✅ ${r.sources.map((k) => SRC[k].replace(/^\S+\s/, '')).join(', ')}`)
     const fol = r.channelUrl ? traceFollowers(r.channelDescription) : undefined
     const nm = r.channelUrl && r.channelName ? cutText(escapeHtml(r.channelName), 36) : ''
     if (nm || fol) L.push(`    ╰ 📢 ${[nm, fol ? `${escapeHtml(fol)} pengikut` : ''].filter(Boolean).join('  ·  ')}`)
+  } else if (r.waGroupUrl) {
+    L.push('📡 <b>Sumber</b>  🟡 Grup WhatsApp (isi tidak bisa dibaca otomatis)')
   } else {
     L.push(`📡 <b>Sumber</b>  ${s.profile === 'ok' || r.via === 'caption' ? '❌ Tidak ditemukan' : '➖ Dilewati'}`)
   }
