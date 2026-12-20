@@ -1541,7 +1541,7 @@ async function sendTraceCard(
     '',
     '<b>PENELUSURAN</b>',
     `- Profil: ${profil}`,
-    `- Sumber: ${escapeHtml(sumber)}`,
+    `- Sumber: ${sumber}`,
     `- Video: ${video}`,
     `- Preset: ${presetTxt}`,
   ]
@@ -1559,6 +1559,7 @@ async function sendTraceCard(
     D
   )
   if (stat) L.push('', '<b>STATISTIK</b>', stat)
+  L.push('', '<i>Sumber: bio, komentar, deskripsi, dan postingan publik.</i>')
   const caption = L.join('\n')
   if (caption.length > 1000) return false
 

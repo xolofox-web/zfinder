@@ -13,5 +13,3 @@ wa-worker/session*
 .worker.lock
 wa-worker/debug*.mjs
 tsconfig.tsbuildinfo
-
-wa-worker/owners.json
