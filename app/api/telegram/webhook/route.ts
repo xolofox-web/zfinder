@@ -843,7 +843,7 @@ async function tgUploadVideo(
           'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
         Referer: 'https://am.izzxd.my.id/',
       },
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(15_000),
     })
     if (!dl.ok) return false
     if ((dl.headers.get('content-type') || '').includes('text/html')) return false
@@ -863,11 +863,13 @@ async function tgUploadVideo(
     const res = await fetch(`https://api.telegram.org/bot${token}/sendVideo`, {
       method: 'POST',
       body: form,
-      signal: AbortSignal.timeout(12_000),
+      signal: AbortSignal.timeout(30_000),
     })
     const json = (await res.json().catch(() => null)) as { ok?: boolean } | null
+    if (!json?.ok) console.error('[webhook] unggah video ditolak', res.status, JSON.stringify(json).slice(0, 200))
     return !!json?.ok
-  } catch {
+  } catch (e) {
+    console.error('[webhook] unggah video gagal', e)
     return false
   }
 }
@@ -936,7 +938,7 @@ async function sendVideoInfo(
       { chat_id: chatId, video: mediaUrl, caption, parse_mode: 'HTML', supports_streaming: true, reply_markup },
       8_000
     )
-    if (r !== 'fail') return
+    if (r === 'ok') return
     if (await tgUploadVideo(chatId, mediaUrl, caption, reply_markup)) return
   }
 
