@@ -649,6 +649,27 @@ async function waKvSet(key, value, sec) {
   const { error } = await sb.from('bot_kv').upsert({ key, value, expires_at: new Date(Date.now() + sec * 1000).toISOString() }, { onConflict: 'key' })
   if (error) throw new Error(error.message)
 }
+const WA_TRACE_NOTE = {
+  'profile-unreadable': 'Profil kreator tidak bisa dibaca',
+  'bio-no-link': 'Bio kreator tidak memiliki tautan',
+  'bio-link-unreachable': 'Tautan bio kreator tidak bisa dibuka',
+  'channel-not-found': 'Saluran kreator tidak ditemukan',
+  'group-unreadable': 'Hanya grup WhatsApp yang ditemukan, isinya tidak bisa dibaca',
+  'posts-inaccessible': 'Saluran ditemukan, tapi postingannya belum bisa diakses',
+  'no-match': 'Tidak ada postingan yang cocok dengan video ini',
+  'match-no-preset': 'Video cocok, tapi postingannya tidak memuat link preset',
+  'preset-unreachable': 'Link preset ditemukan tapi tidak bisa dibuka',
+}
+
+async function waTrace(url, author) {
+  const q = new URLSearchParams({ url, author: String(author ?? '').replace(/^@/, '') })
+  if (process.env.WA_TRACE_KEY) q.set('key', process.env.WA_TRACE_KEY)
+  const res = await fetch(`${WEB_BASE}/api/trace?${q}`, { cache: 'no-store', signal: AbortSignal.timeout(58000) })
+  const json = await res.json().catch(() => null)
+  if (!res.ok || !json?.ok) throw new Error(json?.error || `Penelusuran gagal (${res.status})`)
+  return json
+}
+
 async function waCallApi(path, params) {
   const res = await fetch(`${WEB_BASE}${path}?${new URLSearchParams(params)}`, { cache: 'no-store', signal: AbortSignal.timeout(45000) })
   const json = await res.json().catch(() => null)
@@ -753,6 +774,127 @@ async function waReportCounts(urls) {
 }
 
 const waFmt = (n) => (n === undefined || n === null || n === '' || Number.isNaN(Number(n)) || Number(n) === 0 ? '-' : Number(n).toLocaleString('id-ID'))
+async function sendFindCard(sock, jid, bodyText, openUrl) {
+  try {
+    if (typeof lib.generateWAMessageFromContent !== 'function') throw new Error('generateWAMessageFromContent tidak tersedia')
+    const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
+    const sections = [
+      { title: 'Hasil ini', rows: [row('.fav <nomor>', 'Simpan preset ke favorit'), row('.report <nomor>', 'Laporkan preset mati')] },
+      { title: 'Cari lagi', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari lewat kata kunci'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
+      { title: 'Koleksi', rows: [row('.history', 'Riwayat pencarian terakhir'), row('.favs', 'Lihat daftar favorit')] },
+    ]
+    const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
+    const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
+    if (openUrl) buttons.push(btn('cta_url', { display_text: '🔗 Buka Preset', url: openUrl, merchant_url: openUrl }))
+    const I = lib.proto.Message.InteractiveMessage
+    const content = {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+          interactiveMessage: I.create({
+            header: I.Header.create({ title: '✦ ZFinder ✦  |  Prefix: .', hasMediaAttachment: false }),
+            body: I.Body.create({ text: bodyText }),
+            footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
+            nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
+          }),
+        },
+      },
+    }
+    const msg = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id })
+    await sock.relayMessage(jid, msg.message, {
+      messageId: msg.key.id,
+      additionalNodes: [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }],
+    })
+    return true
+  } catch (e) {
+    log('.Find tombol gagal:', e?.message ?? e)
+    return false
+  }
+}
+
+function detectPlatform(arg) {
+  try {
+    const h = new URL(arg).hostname.toLowerCase()
+    if (h.includes('tiktok')) return 'TikTok'
+    if (h.includes('instagram')) return 'Instagram'
+    if (h.includes('youtube') || h === 'youtu.be') return 'YouTube'
+    if (h.includes('facebook') || h === 'fb.watch') return 'Facebook'
+    return h.replace(/^www\./, '')
+  } catch {}
+  return 'Video'
+}
+
+function buildNotFoundCaption(video, arg, hadAll, note) {
+  const author = String(video?.author ?? '').replace(/^@/, '') || '-'
+  return [
+    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
+    '',
+    '〔 🎬 VIDEO INFORMATION 〕',
+    '👤 Creator : @' + author,
+    '📱 Platform : ' + detectPlatform(arg),
+    '🔎 Source : Video Description',
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 ⚙️ SEARCH ANALYSIS 〕',
+    '🔍 Search Status : Completed',
+    '🧩 Match Result : Not Matched',
+    '🔗 Preset Detection : Failed',
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 🎞️ ALIGHT MOTION PRESET 〕',
+    '⚠️ Status : Preset Not Found',
+    '📦 Format : Alight Motion',
+    note ? '💡 Note : ' + note : hadAll ? '💡 Note : Semua preset dilaporkan mati atau tidak aktif' : '💡 Note : Video ini tidak memiliki preset yang terdeteksi',
+    '',
+    '╰━━━━━━━━━━━━━━━━━━━━╯',
+  ].join('\n')
+}
+
+function buildFindCaption(video, arg, shown) {
+  const author = String(video?.author ?? '').replace(/^@/, '') || '-'
+  let platform = 'Video'
+  try {
+    const h = new URL(arg).hostname.toLowerCase()
+    if (h.includes('tiktok')) platform = 'TikTok'
+    else if (h.includes('instagram')) platform = 'Instagram'
+    else if (h.includes('youtube') || h === 'youtu.be') platform = 'YouTube'
+    else if (h.includes('facebook') || h === 'fb.watch') platform = 'Facebook'
+    else platform = h.replace(/^www\./, '')
+  } catch {}
+  const build = (linkLines) => [
+    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
+    '',
+    '〔 🎬 VIDEO INFORMATION 〕',
+    '👤 Creator : @' + author,
+    '📱 Platform : ' + platform,
+    '🔎 Source : ' + (shown[0]?.srcLabel || 'Video Description'),
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 ⚙️ SEARCH ANALYSIS 〕',
+    '🔍 Search Status : Completed',
+    '🧩 Match Result : Matched',
+    '🔗 Preset Detection : Successful',
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 🎞️ ALIGHT MOTION PRESET 〕',
+    '✅ Status : Preset Found',
+    '📦 Format : Alight Motion',
+    '🔗 Preset Link :',
+    ...linkLines,
+    '',
+    '╰━━━━━━━━━━━━━━━━━━━━╯',
+  ].join('\n')
+  const links = shown.map((p, i) => (shown.length === 1 ? '➤ ' : '➤ ' + (i + 1) + '. ') + p.url)
+  const hint = shown.length > 1 ? ['', 'Simpan dengan .fav <nomor> atau laporkan dengan .report <nomor>.'] : []
+  const full = build([...links, ...hint])
+  if (full.length <= 1000) return { text: full, extra: '' }
+  return { text: build(['(daftar link ada di pesan berikutnya)']), extra: [...links, ...hint].join('\n') }
+}
+
 async function handleFindCmd(sock, m, jid) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
@@ -794,7 +936,20 @@ async function handleFindCmd(sock, m, jid) {
         new Promise((r) => setTimeout(() => r({ alive: visible, dead: [] }), 3000)),
       ])
       const okSet = new Set(hl.alive.map((p) => p.url))
-      const shown = visible.filter((p) => okSet.has(p.url)).slice(0, WA_MAX_PRESETS)
+      let shown = visible.filter((p) => okSet.has(p.url)).slice(0, WA_MAX_PRESETS)
+    let traceNote = ''
+    if (shown.length === 0 && video?.author && video.author !== 'Unknown') {
+      await react('🔎')
+      try {
+        const tr = await waTrace(arg, video.author)
+        const tp = (tr.presets ?? []).filter((p) => /^https?:\/\//i.test(p.url))
+        if (tp.length > 0) {
+          shown = tp.slice(0, WA_MAX_PRESETS).map((p) => ({ url: p.url, author: video.author, source: 'creator', srcLabel: p.origin === 'post' ? 'Creator Post' : 'Creator Profile' }))
+        } else {
+          traceNote = 'Penelusuran kreator: ' + (WA_TRACE_NOTE[tr.failure] ?? 'tidak ada preset yang terverifikasi')
+        }
+      } catch (e) { log('Penelusuran kreator gagal:', e?.message ?? e) }
+    }
       waIncr(shown.length === 0 ? 'wa_find_empty' : 'wa_find_ok')
       waRememberFind(arg, video, shown)
       const head = [
@@ -802,70 +957,25 @@ async function handleFindCmd(sock, m, jid) {
         `👁 ${waFmt(video.views)} · ❤️ ${waFmt(video.likes)} · 💬 ${waFmt(video.comments)}`,
       ]
       if (video.musicTitle) head.push(`🎵 ${video.musicTitle}`)
-      let sent = await waSendMedia(sock, jid, video, head.join('\n'))
+      const cr = shown.length > 0 ? buildFindCaption(video, arg, shown) : { text: buildNotFoundCaption(video, arg, all.length > 0, traceNote), extra: '' }
+      let sent = await waSendMediaCard(sock, jid, video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length > 0)
       if (!sent && fromCache) {
         try {
           const fresh = await waFindPresets(arg)
-          sent = await waSendMedia(sock, jid, fresh.video, head.join('\n'))
+          sent = await waSendMediaCard(sock, jid, fresh.video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length > 0)
           waKvSet(waFindKey(arg), fresh, fresh.presets.length > 0 ? 3600 : 600).catch(() => undefined)
         } catch (e) { log('Ambil ulang video gagal:', e?.message ?? e) }
       }
       if (sent) head.length = 0
       if (shown.length === 0) {
         if (head.length > 0) await say(head.join('\n'))
-        await say([
-          '╭─「 ⚠️ PRESET NOT FOUND 」─╮',
-          '',
-          'PENCARIAN PRESET SELESAI',
-          '',
-          all.length > 0 ? 'Semua preset untuk video ini dilaporkan mati atau sudah tidak aktif.' : 'Video ini tidak memiliki preset yang terdeteksi.',
-          '',
-          'INFORMASI PENCARIAN',
-          '',
-          '- Status : Selesai',
-          '- Hasil : Preset tidak tersedia',
-          '- Sumber : Penelusuran ZFinder',
-          '- Akses : Tidak tersedia',
-          '',
-          'Coba video lain, atau ulangi beberapa saat lagi.',
-          '',
-          'Terima kasih telah menggunakan ZFinder.',
-          '',
-          '╰─ ZFINDER — PRESET FINDER ─╯',
-        ].join('\n'))
+        if (!sent) await say(cr.text)
       } else {
-        if (head.length > 0) await say(head.join('\n'))
-        const links = shown.length === 1 ? ['➤ ' + shown[0].url] : shown.map((p, i) => `➤ ${i + 1}. ${p.url}`)
-        const box = [
-          '╭─「 ✓ PRESET FOUND 」─╮',
-          '',
-          'PENCARIAN PRESET BERHASIL',
-          '',
-          'Preset Alight Motion berhasil ditemukan!',
-          '',
-          'Sistem telah menyelesaikan penelusuran dan menemukan tautan preset yang sesuai dengan video yang kamu cari.',
-          '',
-          'INFORMASI PENCARIAN',
-          '',
-          '- Status : Berhasil',
-          '- Hasil : Preset ditemukan',
-          '- Sumber : Penelusuran ZFinder',
-          '- Akses : Tersedia',
-          '',
-          '🔗 LINK PRESET',
-          'Tautan preset berhasil ditemukan dan siap diakses.',
-          '',
-          ...links,
-          '',
-          'Silakan buka tautan di atas untuk melihat atau menggunakan preset yang ditemukan.',
-          '',
-          shown.length > 1 ? 'Simpan dengan .fav <nomor> atau laporkan dengan .report <nomor>.' : null,
-          shown.length > 1 ? '' : null,
-          'Terima kasih telah menggunakan ZFinder.',
-          '',
-          '╰─ ZFINDER — PRESET FINDER ─╯',
-        ].filter((x) => x !== null)
-        await say(box.join('\n'))
+        if (sent) {
+        if (cr.extra) await say(cr.extra)
+      } else {
+        await say(cr.text + (cr.extra ? '\n' + cr.extra : ''))
+      }
       }
     } else {
       if (!arg) {
@@ -1061,6 +1171,47 @@ async function waFetchBuf(url) {
     return null
   }
 }
+async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true) {
+  try {
+    if (!video?.playUrl || typeof lib.prepareWAMessageMedia !== 'function' || typeof lib.generateWAMessageFromContent !== 'function') throw new Error('kartu video tidak tersedia')
+    const buf = await waFetchBuf(video.playUrl)
+    if (!buf) throw new Error('video tidak terunduh')
+    const media = await lib.prepareWAMessageMedia({ video: buf, mimetype: 'video/mp4' }, { upload: sock.waUploadToServer })
+    const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
+    const sections = [
+      ...(found ? [{ title: 'Hasil ini', rows: [row('.fav <nomor>', 'Simpan preset ke favorit'), row('.report <nomor>', 'Laporkan preset mati')] }] : []),
+      { title: 'Cari lagi', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari lewat kata kunci'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
+      { title: 'Koleksi', rows: [row('.history', 'Riwayat pencarian terakhir'), row('.favs', 'Lihat daftar favorit')] },
+    ]
+    const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
+    const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
+    if (openUrl) buttons.push(btn('cta_url', { display_text: '🔗 Buka Preset', url: openUrl, merchant_url: openUrl }))
+    const I = lib.proto.Message.InteractiveMessage
+    const content = {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+          interactiveMessage: I.create({
+            header: I.Header.create({ title: '', hasMediaAttachment: true, ...media }),
+            body: I.Body.create({ text: caption }),
+            footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
+            nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
+          }),
+        },
+      },
+    }
+    const msg = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id })
+    await sock.relayMessage(jid, msg.message, {
+      messageId: msg.key.id,
+      additionalNodes: [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }],
+    })
+    return true
+  } catch (e) {
+    log('Kartu video gagal:', e?.message ?? e)
+    return waSendMedia(sock, jid, video, caption)
+  }
+}
+
 async function waSendMedia(sock, jid, video, caption) {
   if (video.playUrl) {
     const buf = await waFetchBuf(video.playUrl)
