@@ -317,6 +317,7 @@ async function connect() {
       if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
+      if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.ping') { handlePing(s, m, jid).catch((e) => log('.Ping gagal:', e?.message ?? e)); continue }
       if (!jid?.endsWith('@newsletter')) continue
       const code = jidToCode.get(jid)
@@ -791,6 +792,7 @@ async function handleFindCmd(sock, m, jid) {
       const okSet = new Set(hl.alive.map((p) => p.url))
       const shown = visible.filter((p) => okSet.has(p.url)).slice(0, WA_MAX_PRESETS)
       waIncr(shown.length === 0 ? 'wa_find_empty' : 'wa_find_ok')
+      waRememberFind(arg, video, shown)
       const head = [
         `🎬 *@${String(video.author).replace(/^@/, '')}*`,
         `👁 ${waFmt(video.views)} · ❤️ ${waFmt(video.likes)} · 💬 ${waFmt(video.comments)}`,
@@ -847,6 +849,112 @@ async function handleFindCmd(sock, m, jid) {
     const msg = e instanceof Error ? e.message : String(e)
     const friendly = /aborted|timeout|timed out|fetch failed|econn|etimedout/i.test(msg) ? 'Server pencari sedang lambat atau tidak merespons. Coba kirim ulang sebentar lagi.' : msg
     await say('⚠️ ' + friendly).catch(() => undefined)
+    await react('❌')
+  }
+}
+
+// ---- Perintah .history / .fav / .favs / .delfav / .report (khusus owner) ----
+const WA_OWNER = 'wa'
+const WA_REPORT_UID = -1
+const WA_MAX_FAV = 30
+const waLastKey = () => 'walast:' + WA_OWNER
+function waRememberFind(videoUrl, video, shown) {
+  waKvSet(waLastKey(), { videoUrl, author: video.author, shown: shown.map((p) => ({ url: p.url, author: p.author })) }, 48 * 3600).catch(() => undefined)
+  sb.from('wa_history')
+    .upsert({ owner: WA_OWNER, id: waSha(waNorm(videoUrl)).slice(0, 10), video_url: videoUrl, author: video.author, title: video.musicTitle || '', presets: shown.length, found_at: new Date().toISOString() }, { onConflict: 'owner,id' })
+    .then(() => undefined, () => undefined)
+}
+async function waFavList() {
+  const { data, error } = await sb.from('wa_favorites').select('id,url,author,video_url').eq('owner', WA_OWNER).order('created_at', { ascending: false }).limit(WA_MAX_FAV)
+  if (error) throw new Error(error.message)
+  return data ?? []
+}
+async function handleListCmd(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) {
+    log('.History/.fav diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  const say = (t) => sock.sendMessage(jid, { text: t })
+  const raw = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  const cmd = raw.split(/\s+/)[0].toLowerCase()
+  const arg = raw.slice(cmd.length).trim()
+  const n = parseInt(arg, 10)
+  const bad = async (t) => {
+    await say(t)
+    await react('❌')
+  }
+  try {
+    await react('🕑')
+    if (cmd === '.history') {
+      const { data, error } = await sb.from('wa_history').select('video_url,author,title,presets,found_at').eq('owner', WA_OWNER).order('found_at', { ascending: false }).limit(10)
+      if (error) throw new Error(error.message)
+      if (!data || data.length === 0) {
+        await say('🕘 Riwayat masih kosong.')
+      } else {
+        const out = ['🕘 *RIWAYAT TERAKHIR*']
+        data.forEach((h, i) => {
+          out.push('', `${i + 1}. @${String(h.author || '-').replace(/^@/, '')}${h.title ? ' · ' + String(h.title).slice(0, 40) : ''}`, `   ${h.presets} preset · ${String(h.found_at).slice(0, 10)}`, `   ${h.video_url}`)
+        })
+        await say(out.join('\n'))
+      }
+    } else if (cmd === '.favs') {
+      const favs = await waFavList()
+      if (favs.length === 0) {
+        await say('⭐ Favorit masih kosong. Simpan dengan .fav <nomor> setelah .find.')
+      } else {
+        const out = [`⭐ *FAVORIT (${favs.length})*`]
+        favs.forEach((f, i) => {
+          out.push('', `${i + 1}. @${String(f.author || '-').replace(/^@/, '')}`, `   ${f.url}`)
+        })
+        out.push('', 'Hapus dengan .delfav <nomor>.')
+        await say(out.join('\n'))
+      }
+    } else if (cmd === '.delfav') {
+      const favs = await waFavList()
+      if (!Number.isInteger(n) || n < 1 || n > favs.length) return await bad(`⚠️ Format: .delfav <nomor>${favs.length ? ' (1-' + favs.length + ')' : ''}. Lihat daftar dengan .favs`)
+      const { error } = await sb.from('wa_favorites').delete().eq('owner', WA_OWNER).eq('id', favs[n - 1].id)
+      if (error) throw new Error(error.message)
+      await say(`🗑 Favorit nomor ${n} dihapus.`)
+    } else if (cmd === '.fav') {
+      const last = await waKvGet(waLastKey())
+      if (!last || !last.shown || last.shown.length === 0) return await bad('⚠️ Belum ada hasil. Jalankan .find <link> dulu.')
+      if (!Number.isInteger(n) || n < 1 || n > last.shown.length) return await bad(`⚠️ Format: .fav <nomor 1-${last.shown.length}>`)
+      const p = last.shown[n - 1]
+      const id = waSha(p.url).slice(0, 10)
+      const ex = await sb.from('wa_favorites').select('id').eq('owner', WA_OWNER).eq('id', id).maybeSingle()
+      if (ex.data) return await bad('⭐ Preset ini sudah ada di favorit.')
+      const cnt = await sb.from('wa_favorites').select('id', { count: 'exact', head: true }).eq('owner', WA_OWNER)
+      if ((cnt.count ?? 0) >= WA_MAX_FAV) return await bad(`⚠️ Favorit penuh (maksimal ${WA_MAX_FAV}). Hapus dulu dengan .delfav <nomor>.`)
+      const { error } = await sb.from('wa_favorites').insert({ owner: WA_OWNER, id, url: p.url, video_url: last.videoUrl, author: p.author || last.author || '' })
+      if (error) throw new Error(error.message)
+      await say(`⭐ Preset ${n} disimpan ke favorit.`)
+    } else if (cmd === '.report') {
+      const last = await waKvGet(waLastKey())
+      if (!last || !last.shown || last.shown.length === 0) return await bad('⚠️ Belum ada hasil. Jalankan .find <link> dulu.')
+      if (!Number.isInteger(n) || n < 1 || n > last.shown.length) return await bad(`⚠️ Format: .report <nomor 1-${last.shown.length}>`)
+      const p = last.shown[n - 1]
+      const { data, error } = await sb.rpc('bot_add_report', {
+        p_id: waSha(p.url).slice(0, 10),
+        p_url: p.url,
+        p_video_url: last.videoUrl ?? '',
+        p_author: p.author || last.author || '',
+        p_user: WA_REPORT_UID,
+        p_now: new Date().toISOString(),
+      })
+      if (error) throw new Error(error.message)
+      const row = Array.isArray(data) ? data[0] : null
+      if (!row) return await bad('⚠️ Laporan tidak dapat diproses.')
+      await say(row.r_added ? `🚩 Laporan dicatat untuk preset ${n} (${row.r_count} laporan). Preset disembunyikan mulai ${WA_REPORT_HIDE} laporan.` : `🚩 Preset ${n} sudah pernah dilaporkan dari WhatsApp (${row.r_count} laporan).`)
+    }
+    await react('✅')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    await say('⚠️ ' + msg).catch(() => undefined)
     await react('❌')
   }
 }
