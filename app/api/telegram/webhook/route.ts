@@ -1270,7 +1270,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
   if (presetLinks.length > 0) {
     store.incr('trace_ok').catch(() => undefined)
     if (presetLinks.length === 1 && (await sendTraceCard(chatId, name, result, videoUrl, !!opts.manual, report, presetLinks[0], rows))) return
-    await sendTraceMessage(chatId, report + TRACE_NOTE, rows)
+    await sendTraceMessage(chatId, report, rows)
     {
       // Tampilkan tiap preset sebagai kartu QR (sama seperti alur lain)
       const pCnt = await store.reportCounts(presetLinks).catch(() => ({}) as Record<string, number>)
@@ -1283,7 +1283,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
     return
   }
   const notFoundHead = opts.hadDead ? '🔁 <i>Preset awal sudah mati, jadi profil kreator ditelusuri.</i>\n\n' : ''
-  await sendTraceMessage(chatId, notFoundHead + report + TRACE_NOTE, rows)
+  await sendTraceMessage(chatId, notFoundHead + report, rows)
 }
 
 const WIB = { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Asia/Jakarta' } as const
@@ -1319,6 +1319,46 @@ function traceFollowers(desc?: string): string | undefined {
 }
 
 function renderTraceReport(name: string, r: TraceResult, videoUrl: string | undefined, manual: boolean): string {
+  void videoUrl
+  const s = r.status
+  const SN: Record<string, string> = { whatsapp: 'WhatsApp', telegram: 'Telegram', youtube: 'YouTube', web: 'Website', instagram: 'Instagram', comment: 'Komentar' }
+  const sumber = r.sources.length > 0 ? r.sources.map((k) => SN[k] ?? k).join(', ') : r.via === 'caption' ? 'Video Description' : 'Tidak ditemukan'
+  const n = r.presets.length
+  let match = 'Not Matched'
+  if (manual || !r.video) match = 'Skipped'
+  else if (s.posts !== 'read') match = 'Unavailable'
+  else if (r.match) match = r.match.level === 'exact' ? 'Matched' : 'Possible Match'
+  const status = s.preset === 'found' ? 'Preset Found' : s.preset === 'unverified' ? 'Preset Found (Unverified)' : s.preset === 'dead' ? 'Link Inactive' : 'Preset Not Found'
+  const links = n > 0 ? r.presets.map((p, i) => `${n > 1 ? `${i + 1}. ` : ''}<code>${escapeHtml(p.url)}</code>`) : ['-']
+  return [
+    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
+    '',
+    '〔 🎬 VIDEO INFORMATION 〕',
+    `👤 Creator : @${escapeHtml(name)}`,
+    '📱 Platform : TikTok',
+    `🔎 Source : ${escapeHtml(sumber)}`,
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 ⚙️ SEARCH ANALYSIS 〕',
+    '🔍 Search Status : Completed',
+    `🧩 Match Result : ${match}`,
+    `🔗 Preset Detection : ${n > 0 ? 'Successful' : 'Not Found'}`,
+    '',
+    '━━━━━━━━━━━━━━━━━━━━',
+    '',
+    '〔 🎞️ ALIGHT MOTION PRESET 〕',
+    `✅ Status : ${status}`,
+    '📦 Format : Alight Motion',
+    '🔗 Preset Link :',
+    ...links,
+    '',
+    '╰━━━━━━━━━━━━━━━━━━━━╯',
+  ].join('\n')
+}
+
+void (() => renderTraceReportLegacy)
+function renderTraceReportLegacy(name: string, r: TraceResult, videoUrl: string | undefined, manual: boolean): string {
   const s = r.status
   const n = r.presets.length
   const L: string[] = []
