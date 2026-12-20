@@ -776,9 +776,11 @@ async function handleFindCmd(sock, m, jid) {
         return
       }
       let found = null
+      let fromCache = false
       try { found = await waKvGet(waFindKey(arg)) } catch {}
       if (found) {
         waIncr('wa_cache_hit')
+        fromCache = true
       } else {
         found = await waRetry(() => waFindPresets(arg))
         waKvSet(waFindKey(arg), found, found.presets.length > 0 ? 3600 : 600).catch(() => undefined)
@@ -800,18 +802,70 @@ async function handleFindCmd(sock, m, jid) {
         `👁 ${waFmt(video.views)} · ❤️ ${waFmt(video.likes)} · 💬 ${waFmt(video.comments)}`,
       ]
       if (video.musicTitle) head.push(`🎵 ${video.musicTitle}`)
-      if (await waSendMedia(sock, jid, video, head.join('\n'))) head.length = 0
+      let sent = await waSendMedia(sock, jid, video, head.join('\n'))
+      if (!sent && fromCache) {
+        try {
+          const fresh = await waFindPresets(arg)
+          sent = await waSendMedia(sock, jid, fresh.video, head.join('\n'))
+          waKvSet(waFindKey(arg), fresh, fresh.presets.length > 0 ? 3600 : 600).catch(() => undefined)
+        } catch (e) { log('Ambil ulang video gagal:', e?.message ?? e) }
+      }
+      if (sent) head.length = 0
       if (shown.length === 0) {
-        head.push('', all.length > 0 ? '⚠️ *Preset tidak tersedia*\nSemua preset video ini dilaporkan mati atau sudah tidak aktif.' : '⚠️ *Preset tidak ditemukan*\nVideo ini tidak punya preset yang terdeteksi.')
-        await say(head.join('\n'))
+        if (head.length > 0) await say(head.join('\n'))
+        await say([
+          '╭─「 ⚠️ PRESET NOT FOUND 」─╮',
+          '',
+          'PENCARIAN PRESET SELESAI',
+          '',
+          all.length > 0 ? 'Semua preset untuk video ini dilaporkan mati atau sudah tidak aktif.' : 'Video ini tidak memiliki preset yang terdeteksi.',
+          '',
+          'INFORMASI PENCARIAN',
+          '',
+          '- Status : Selesai',
+          '- Hasil : Preset tidak tersedia',
+          '- Sumber : Penelusuran ZFinder',
+          '- Akses : Tidak tersedia',
+          '',
+          'Coba video lain, atau ulangi beberapa saat lagi.',
+          '',
+          'Terima kasih telah menggunakan ZFinder.',
+          '',
+          '╰─ ZFINDER — PRESET FINDER ─╯',
+        ].join('\n'))
       } else {
-        head.push('', `🎞 *PRESET (${shown.length})*`)
-        shown.forEach((p, i) => {
-          head.push('', `${i + 1}. ${p.url}`)
-          const info = [p.size, p.source].filter(Boolean).join(' · ')
-          if (info) head.push(`   ${info}`)
-        })
-        await say(head.join('\n'))
+        if (head.length > 0) await say(head.join('\n'))
+        const links = shown.length === 1 ? ['➤ ' + shown[0].url] : shown.map((p, i) => `➤ ${i + 1}. ${p.url}`)
+        const box = [
+          '╭─「 ✓ PRESET FOUND 」─╮',
+          '',
+          'PENCARIAN PRESET BERHASIL',
+          '',
+          'Preset Alight Motion berhasil ditemukan!',
+          '',
+          'Sistem telah menyelesaikan penelusuran dan menemukan tautan preset yang sesuai dengan video yang kamu cari.',
+          '',
+          'INFORMASI PENCARIAN',
+          '',
+          '- Status : Berhasil',
+          '- Hasil : Preset ditemukan',
+          '- Sumber : Penelusuran ZFinder',
+          '- Akses : Tersedia',
+          '',
+          '🔗 LINK PRESET',
+          'Tautan preset berhasil ditemukan dan siap diakses.',
+          '',
+          ...links,
+          '',
+          'Silakan buka tautan di atas untuk melihat atau menggunakan preset yang ditemukan.',
+          '',
+          shown.length > 1 ? 'Simpan dengan .fav <nomor> atau laporkan dengan .report <nomor>.' : null,
+          shown.length > 1 ? '' : null,
+          'Terima kasih telah menggunakan ZFinder.',
+          '',
+          '╰─ ZFINDER — PRESET FINDER ─╯',
+        ].filter((x) => x !== null)
+        await say(box.join('\n'))
       }
     } else {
       if (!arg) {
@@ -838,14 +892,28 @@ async function handleFindCmd(sock, m, jid) {
       waIncr('wa_search')
       waKvSet('walastq:wa', items, 3600).catch(() => undefined)
       if (items.length === 0) {
-        await say(`🔎 Tidak ada hasil untuk "${arg}".`)
+        await say([
+          '╭─「 🔎 HASIL PENCARIAN 」─╮',
+          '',
+          `Kata kunci : ${arg}`,
+          'Ditemukan : 0 hasil',
+          '',
+          'Coba kata kunci lain.',
+          '',
+          '╰─ ZFINDER — PRESET FINDER ─╯',
+        ].join('\n'))
       } else {
-        const out = [`🔎 *HASIL: ${arg}*`]
-        items.slice(0, 40).forEach((it, i) => {
-          out.push('', `${i + 1}. ${String(it.title).slice(0, 80)}`, `   @${it.author} · ${it.platform}`, `   ${it.url}`)
-        })
-        out.push('', 'Pilih salah satu dengan .pilih <nomor> untuk mencari preset-nya.')
-        await say(out.join('\n'))
+        const list = items.slice(0, 40)
+        const per = 10
+        for (let s = 0; s < list.length; s += per) {
+          const out = []
+          if (s === 0) out.push('╭─「 🔎 HASIL PENCARIAN 」─╮', '', `Kata kunci : ${arg}`, `Ditemukan : ${items.length} hasil${items.length > list.length ? ' (ditampilkan ' + list.length + ')' : ''}`, '')
+          list.slice(s, s + per).forEach((it, k) => {
+            out.push(`┌─ ${s + k + 1} ───────────`, `│ 🎬 ${String(it.title).slice(0, 80)}`, `│ 👤 @${it.author} · ${it.platform}`, `│ 🔗 ${it.url}`, '└──────────────', '')
+          })
+          if (s + per >= list.length) out.push('Pilih dengan .pilih <nomor> untuk mencari preset-nya.', '', '╰─ ZFINDER — PRESET FINDER ─╯')
+          await say(out.join('\n'))
+        }
       }
     }
     await react('✅')
@@ -900,9 +968,9 @@ async function handleListCmd(sock, m, jid) {
       if (!data || data.length === 0) {
         await say('🕘 Riwayat masih kosong.')
       } else {
-        const out = ['🕘 *RIWAYAT TERAKHIR*']
+        const out = ['╭─「 🕘 RIWAYAT TERAKHIR 」─╮', '']
         data.forEach((h, i) => {
-          out.push('', `${i + 1}. @${String(h.author || '-').replace(/^@/, '')}${h.title ? ' · ' + String(h.title).slice(0, 40) : ''}`, `   ${h.presets} preset · ${String(h.found_at).slice(0, 10)}`, `   ${h.video_url}`)
+          out.push(`┌─ ${i + 1} ───────────`, `│ 👤 @${String(h.author || '-').replace(/^@/, '')}`, `│ 🎵 ${h.title ? String(h.title).slice(0, 40) : '-'}`, `│ 📦 ${h.presets} preset · ${String(h.found_at).slice(0, 10)}`, `│ 🔗 ${h.video_url}`, '└──────────────', '')
         })
         await say(out.join('\n'))
       }
@@ -911,11 +979,11 @@ async function handleListCmd(sock, m, jid) {
       if (favs.length === 0) {
         await say('⭐ Favorit masih kosong. Simpan dengan .fav <nomor> setelah .find.')
       } else {
-        const out = [`⭐ *FAVORIT (${favs.length})*`]
+        const out = [`╭─「 ⭐ FAVORIT (${favs.length}) 」─╮`, '']
         favs.forEach((f, i) => {
-          out.push('', `${i + 1}. @${String(f.author || '-').replace(/^@/, '')}`, `   ${f.url}`)
+          out.push(`┌─ ${i + 1} ───────────`, `│ 👤 @${String(f.author || '-').replace(/^@/, '')}`, `│ 🔗 ${f.url}`, '└──────────────', '')
         })
-        out.push('', 'Hapus dengan .delfav <nomor>.')
+        out.push('Hapus dengan .delfav <nomor>.', '', '╰─ ZFINDER — PRESET FINDER ─╯')
         await say(out.join('\n'))
       }
     } else if (cmd === '.delfav') {
@@ -979,9 +1047,10 @@ async function waFetchBuf(url) {
       },
       signal: AbortSignal.timeout(60000),
     })
-    if (!res.ok) return null
+    if (!res.ok) { log('Unduh media gagal: HTTP', res.status); return null }
     const len = Number(res.headers.get('content-length') || 0)
     if (len > WA_MAX_MEDIA) {
+      log('Media terlalu besar:', len)
       res.body?.cancel().catch(() => undefined)
       return null
     }
