@@ -1574,31 +1574,33 @@ async function sendTraceCard(
     .filter(Boolean)
     .join(' · ')
 
-  const caption = [
-    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
+  const L: string[] = [
+    '🎯 <b>PRESET DITEMUKAN</b>',
     '',
-    '〔 🎬 VIDEO INFORMATION 〕',
-    `👤 Creator : @${escapeHtml(name)}`,
-    '📱 Platform : TikTok',
-    `🔎 Source : ${escapeHtml(sumber)}`,
+    (videoUrl && urlOk(videoUrl) ? `<a href="${escapeHtml(videoUrl)}">TikTok</a>` : 'TikTok') + ` · <b>@${escapeHtml(name)}</b>`,
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
+    '<b>PENELUSURAN</b>',
+    `- Profil: ${profil}`,
+    `- Sumber: ${sumber}`,
+    `- Video: ${video}`,
+    `- Preset: ${presetTxt}`,
+  ]
+  if (via) L.push(`  └ 📍 Ditemukan dari: ${escapeHtml(via)}`)
+  L.push(
     '',
-    '〔 ⚙️ SEARCH ANALYSIS 〕',
-    '🔍 Search Status : Completed',
-    `🧩 Match Result : ${r.match ? 'Matched' : 'Not Matched'}`,
-    '🔗 Preset Detection : Successful',
+    D,
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
+    '🎞 <b>PRESET 01</b>',
+    `👤 ${escapeHtml(handle(name))}`,
+    `🔗 <code>${escapeHtml(url)}</code>`,
     '',
-    '〔 🎞️ ALIGHT MOTION PRESET 〕',
-    '✅ Status : Preset Found',
-    '📦 Format : Alight Motion',
-    '🔗 Preset Link :',
-    `<code>${escapeHtml(url)}</code>`,
+    '📱 <i>Scan QR untuk membuka di perangkat lain.</i>',
     '',
-    '╰━━━━━━━━━━━━━━━━━━━━╯',
-  ].join('\n')
+    D
+  )
+  if (stat) L.push('', '<b>STATISTIK</b>', stat)
+  L.push('', '<i>Sumber: bio, komentar, deskripsi, dan postingan publik.</i>')
+  const caption = L.join('\n')
   if (caption.length > 1000) return false
 
   let qr: Awaited<ReturnType<typeof makeQrPng>> | undefined
