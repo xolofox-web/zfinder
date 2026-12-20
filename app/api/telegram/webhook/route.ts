@@ -1270,8 +1270,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
   if (presetLinks.length > 0) {
     store.incr('trace_ok').catch(() => undefined)
     if (presetLinks.length === 1 && (await sendTraceCard(chatId, name, result, videoUrl, !!opts.manual, report, presetLinks[0], rows))) return
-    const linkList = presetLinks.map((u, i) => `${i + 1}. <code>${escapeHtml(u)}</code>`).join('\n')
-    await sendTraceMessage(chatId, report + '\n\n🔗 <b>Preset Link :</b>\n' + linkList + TRACE_NOTE, rows)
+    await sendTraceMessage(chatId, report + TRACE_NOTE, rows)
     {
       // Tampilkan tiap preset sebagai kartu QR (sama seperti alur lain)
       const pCnt = await store.reportCounts(presetLinks).catch(() => ({}) as Record<string, number>)
