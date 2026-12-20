@@ -1047,7 +1047,7 @@ async function discover(seeds: string[], st: Disc, diag: string[], deadline: num
         .map((l) => ({ l, r: rank(l) }))
         .filter((x) => x.r > 0)
         .sort((x, y) => y.r - x.r)
-        .slice(0, 3)
+        .slice(0, LINKS_PER_PAGE)
         .forEach((x) => queue.push({ url: x.l, depth: item.depth + 1 }))
     }
   }
