@@ -1534,33 +1534,31 @@ async function sendTraceCard(
     .filter(Boolean)
     .join(' · ')
 
-  const L: string[] = [
-    '🎯 <b>PRESET DITEMUKAN</b>',
+  const caption = [
+    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
     '',
-    (videoUrl && urlOk(videoUrl) ? `<a href="${escapeHtml(videoUrl)}">TikTok</a>` : 'TikTok') + ` · <b>@${escapeHtml(name)}</b>`,
+    '〔 🎬 VIDEO INFORMATION 〕',
+    `👤 Creator : @${escapeHtml(name)}`,
+    '📱 Platform : TikTok',
+    `🔎 Source : ${escapeHtml(sumber)}`,
     '',
-    '<b>PENELUSURAN</b>',
-    `- Profil: ${profil}`,
-    `- Sumber: ${sumber}`,
-    `- Video: ${video}`,
-    `- Preset: ${presetTxt}`,
-  ]
-  if (via) L.push(`  └ 📍 Ditemukan dari: ${escapeHtml(via)}`)
-  L.push(
+    '━━━━━━━━━━━━━━━━━━━━',
     '',
-    D,
+    '〔 ⚙️ SEARCH ANALYSIS 〕',
+    '🔍 Search Status : Completed',
+    `🧩 Match Result : ${r.match ? 'Matched' : 'Not Matched'}`,
+    '🔗 Preset Detection : Successful',
     '',
-    '🎞 <b>PRESET 01</b>',
-    `👤 ${escapeHtml(handle(name))}`,
-    `🔗 <code>${escapeHtml(url)}</code>`,
+    '━━━━━━━━━━━━━━━━━━━━',
     '',
-    '📱 <i>Scan QR untuk membuka di perangkat lain.</i>',
+    '〔 🎞️ ALIGHT MOTION PRESET 〕',
+    '✅ Status : Preset Found',
+    '📦 Format : Alight Motion',
+    '🔗 Preset Link :',
+    `<code>${escapeHtml(url)}</code>`,
     '',
-    D
-  )
-  if (stat) L.push('', '<b>STATISTIK</b>', stat)
-  L.push('', '<i>Sumber: bio, komentar, deskripsi, dan postingan publik.</i>')
-  const caption = L.join('\n')
+    '╰━━━━━━━━━━━━━━━━━━━━╯',
+  ].join('\n')
   if (caption.length > 1000) return false
 
   let qr: Awaited<ReturnType<typeof makeQrPng>> | undefined
