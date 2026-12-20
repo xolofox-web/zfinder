@@ -910,6 +910,9 @@ const isWaGroup = (u: string) => /^https:\/\/chat\.whatsapp\.com\//i.test(u)
 // kenali Saluran WhatsApp / Channel Telegram / Channel YouTube, kumpulkan semua link di dalamnya. Dari tiap halaman,
 // tautan yang tampak relevan (link pendek, link-in-bio, atau bertuliskan saluran / WhatsApp / preset) dibuka sampai
 // 2 tingkat. Halaman channel Telegram / YouTube / WhatsApp tidak dibuka di sini (postingannya dibaca di langkah 03).
+const MAX_DEPTH = Math.max(1, Number(process.env.TRACE_MAX_DEPTH ?? 2) || 2)
+const LINKS_PER_PAGE = Math.max(1, Number(process.env.TRACE_LINKS_PER_PAGE ?? 3) || 3)
+
 async function discover(seeds: string[], st: Disc, diag: string[], deadline: number, maxOpen = 6): Promise<void> {
   const add = (more: string[]) => more.forEach((l) => !st.links.includes(l) && st.links.push(l))
   const addExtra = (more: string[]) =>
@@ -951,7 +954,7 @@ async function discover(seeds: string[], st: Disc, diag: string[], deadline: num
         if (st.pages.length < 6) st.pages.push({ id: `web:${canonicalUrl(url)}`, source: 'web', url, text: yt.text, links: yt.links })
         const ch = findChannel(yt.text)
         if (ch) st.channelUrl ??= ch
-        if (item.depth < 2) for (const l of yt.links.filter((x) => !isNoise(x)).slice(0, 3)) queue.push({ url: l, depth: item.depth + 1 })
+        if (item.depth < MAX_DEPTH) for (const l of yt.links.filter((x) => !isNoise(x)).slice(0, LINKS_PER_PAGE)) queue.push({ url: l, depth: item.depth + 1 })
       }
       continue
     }
@@ -971,8 +974,8 @@ async function discover(seeds: string[], st: Disc, diag: string[], deadline: num
         if (st.pages.length < 6) st.pages.push({ id: `instagram:${canonicalUrl(url)}`, source: 'instagram', url, text: r.text, links: r.links.slice(0, 80) })
         const ch = findChannel(r.text)
         if (ch) st.channelUrl ??= ch
-        if (item.depth < 2 && splitLinks(r.links.join('\n')).preset.length === 0) {
-          for (const l of r.links.filter((x) => !isNoise(x)).slice(0, 3)) queue.push({ url: l, depth: item.depth + 1 })
+        if (item.depth < MAX_DEPTH && splitLinks(r.links.join('\n')).preset.length === 0) {
+          for (const l of r.links.filter((x) => !isNoise(x)).slice(0, LINKS_PER_PAGE)) queue.push({ url: l, depth: item.depth + 1 })
         }
       }
       continue
@@ -1030,7 +1033,7 @@ async function discover(seeds: string[], st: Disc, diag: string[], deadline: num
     // Halaman ini sudah memuat link preset? Tidak perlu menjelajah lebih jauh dari sini.
     const already = splitLinks(found.join('\n')).preset.length > 0
     // Tingkat berikutnya (sampai 2 tingkat): tautan yang tampak mengarah ke saluran / YouTube / Instagram / preset.
-    if (!already && item.depth < 2) {
+    if (!already && item.depth < MAX_DEPTH) {
       const rank = (l: string): number => {
         const h = hostOf(l)
         if (!h || h === host || st.seen.has(l) || isNoise(l)) return 0
