@@ -318,6 +318,8 @@ async function connect() {
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
+      if (/^\.pilih(\s|$)/.test(botCmdText(m))) { handlePilih(s, m, jid).catch((e) => log('.Pilih gagal:', e?.message ?? e)); continue }
+      if (/^\.(menu|help)$/.test(botCmdText(m))) { handleMenuCmd(s, m, jid).catch((e) => log('.Menu gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.ping') { handlePing(s, m, jid).catch((e) => log('.Ping gagal:', e?.message ?? e)); continue }
       if (!jid?.endsWith('@newsletter')) continue
       const code = jidToCode.get(jid)
@@ -798,6 +800,7 @@ async function handleFindCmd(sock, m, jid) {
         `👁 ${waFmt(video.views)} · ❤️ ${waFmt(video.likes)} · 💬 ${waFmt(video.comments)}`,
       ]
       if (video.musicTitle) head.push(`🎵 ${video.musicTitle}`)
+      if (await waSendMedia(sock, jid, video, head.join('\n'))) head.length = 0
       if (shown.length === 0) {
         head.push('', all.length > 0 ? '⚠️ *Preset tidak tersedia*\nSemua preset video ini dilaporkan mati atau sudah tidak aktif.' : '⚠️ *Preset tidak ditemukan*\nVideo ini tidak punya preset yang terdeteksi.')
         await say(head.join('\n'))
@@ -833,14 +836,15 @@ async function handleFindCmd(sock, m, jid) {
         waKvSet(waQueryKey(arg), items, 900).catch(() => undefined)
       }
       waIncr('wa_search')
+      waKvSet('walastq:wa', items, 3600).catch(() => undefined)
       if (items.length === 0) {
         await say(`🔎 Tidak ada hasil untuk "${arg}".`)
       } else {
         const out = [`🔎 *HASIL: ${arg}*`]
-        items.slice(0, 8).forEach((it, i) => {
+        items.slice(0, 40).forEach((it, i) => {
           out.push('', `${i + 1}. ${String(it.title).slice(0, 80)}`, `   @${it.author} · ${it.platform}`, `   ${it.url}`)
         })
-        out.push('', 'Kirim .find <link> untuk mencari preset-nya.')
+        out.push('', 'Pilih salah satu dengan .pilih <nomor> untuk mencari preset-nya.')
         await say(out.join('\n'))
       }
     }
@@ -955,6 +959,149 @@ async function handleListCmd(sock, m, jid) {
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
     await say('⚠️ ' + msg).catch(() => undefined)
+    await react('❌')
+  }
+}
+
+// ---- Kirim video/gambar hasil .find, dan perintah .pilih ----
+const WA_MAX_MEDIA = 50 * 1024 * 1024
+async function waFetchBuf(url) {
+  try {
+    const host = new URL(url).hostname
+    const referer = host.includes('snaptik') ? 'https://snaptik.fit/' : 'https://www.tiktok.com/'
+    const res = await fetch(url, {
+      redirect: 'follow',
+      headers: {
+        Referer: referer,
+        Origin: referer.replace(/\/$/, ''),
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+        Accept: '*/*',
+      },
+      signal: AbortSignal.timeout(60000),
+    })
+    if (!res.ok) return null
+    const len = Number(res.headers.get('content-length') || 0)
+    if (len > WA_MAX_MEDIA) {
+      res.body?.cancel().catch(() => undefined)
+      return null
+    }
+    const buf = Buffer.from(await res.arrayBuffer())
+    return buf.length > 0 && buf.length <= WA_MAX_MEDIA ? buf : null
+  } catch (e) {
+    log('Unduh media gagal:', e?.message ?? e)
+    return null
+  }
+}
+async function waSendMedia(sock, jid, video, caption) {
+  if (video.playUrl) {
+    const buf = await waFetchBuf(video.playUrl)
+    if (buf) {
+      try {
+        await sock.sendMessage(jid, { video: buf, caption, mimetype: 'video/mp4' })
+        return true
+      } catch (e) {
+        log('Kirim video gagal:', e?.message ?? e)
+      }
+    }
+  }
+  if (video.cover) {
+    const buf = await waFetchBuf(video.cover)
+    if (buf) {
+      try {
+        await sock.sendMessage(jid, { image: buf, caption })
+        return true
+      } catch (e) {
+        log('Kirim cover gagal:', e?.message ?? e)
+      }
+    }
+  }
+  return false
+}
+async function handlePilih(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) {
+    log('.Pilih diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  const raw = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  const n = parseInt(raw.split(/\s+/)[1], 10)
+  let items = null
+  try { items = await waKvGet('walastq:wa') } catch {}
+  const pick = Array.isArray(items) && Number.isInteger(n) ? items[n - 1] : null
+  if (!pick) {
+    await sock.sendMessage(jid, { text: '⚠️ Format: .pilih <nomor>. Jalankan .cari <kata> dulu.' })
+    await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => undefined)
+    return
+  }
+  await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + pick.url } }, jid)
+}
+
+async function handleMenuCmd(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) {
+    log('.Menu diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  try {
+    await react('🕑')
+    const up = Math.floor(process.uptime())
+    const upTxt = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm'
+    const name = String(m?.pushName || 'Owner').slice(0, 30)
+    const lines = [
+      '*✦ ZFINDER BOT ✦*',
+      '',
+      `👋 Halo, *${name}*!`,
+      'Aku asisten ZFinder. Cari preset dari link video, simpan favorit, dan pantau sistem langsung dari WhatsApp.',
+      '',
+      '┌─ 〔 ◈ INFO BOT 〕',
+      '│ ◦ Nama : ZFinder',
+      '│ ◦ Prefix : .',
+      `│ ◦ Uptime : ${upTxt}`,
+      `│ ◦ Owner tambahan : ${loadOwners().length}`,
+      '└──────────────',
+      '',
+      '┌─ 〔 🔎 PENCARIAN 〕',
+      '│ ◦ .find <link>',
+      '│ ◦ .cari <kata kunci>',
+      '│ ◦ .pilih <nomor>',
+      '└──────────────',
+      '',
+      '┌─ 〔 ⭐ KOLEKSI 〕',
+      '│ ◦ .history',
+      '│ ◦ .fav <nomor>',
+      '│ ◦ .favs',
+      '│ ◦ .delfav <nomor>',
+      '│ ◦ .report <nomor>',
+      '└──────────────',
+      '',
+      '┌─ 〔 ⚙️ SISTEM 〕',
+      '│ ◦ .bot',
+      '│ ◦ .ping',
+      '│ ◦ .menu',
+      '└──────────────',
+      '',
+      '┌─ 〔 👑 OWNER 〕',
+      '│ ◦ .addowner <nomor>',
+      '│ ◦ .delowner <nomor>',
+      '└──────────────',
+      '',
+      '✦ ZFinder · Prefix: .',
+    ]
+    const bannerUrl = new URL('./banner.jpg', import.meta.url)
+    if (ownerFs.existsSync(bannerUrl)) {
+      await sock.sendMessage(jid, { image: ownerFs.readFileSync(bannerUrl), caption: '✦ ZFINDER BOT ✦' }).catch(() => undefined)
+    }
+    await sock.sendMessage(jid, { text: lines.join('\n') })
+    await react('✅')
+  } catch (e) {
+    await sock.sendMessage(jid, { text: '⚠️ ' + (e?.message ?? e) }).catch(() => undefined)
     await react('❌')
   }
 }
