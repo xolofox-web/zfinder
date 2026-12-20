@@ -1330,30 +1330,31 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
   else if (r.match) match = r.match.level === 'exact' ? 'Matched' : 'Possible Match'
   const status = s.preset === 'found' ? 'Preset Found' : s.preset === 'unverified' ? 'Preset Found (Unverified)' : s.preset === 'dead' ? 'Link Inactive' : 'Preset Not Found'
   const links = n > 0 ? r.presets.map((p, i) => `${n > 1 ? `${i + 1}. ` : ''}<code>${escapeHtml(p.url)}</code>`) : ['-']
+  const bar = '\u2501'.repeat(20)
   return [
-    '╭━━━〔 🔎 ZFINDER SEARCH RESULT 〕━━━╮',
+    '\u256D\u2501\u2501\u2501\u3014 \u{1F50E} ZFINDER SEARCH RESULT \u3015\u2501\u2501\u2501\u256E',
     '',
-    '〔 🎬 VIDEO INFORMATION 〕',
-    `👤 Creator : @${escapeHtml(name)}`,
-    '📱 Platform : TikTok',
-    `🔎 Source : ${escapeHtml(sumber)}`,
+    '\u3014 \u{1F3AC} VIDEO INFORMATION \u3015',
+    `\u{1F464} Creator : @${escapeHtml(name)}`,
+    '\u{1F4F1} Platform : TikTok',
+    `\u{1F50E} Source : ${escapeHtml(sumber)}`,
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
+    bar,
     '',
-    '〔 ⚙️ SEARCH ANALYSIS 〕',
-    '🔍 Search Status : Completed',
-    `🧩 Match Result : ${match}`,
-    `🔗 Preset Detection : ${n > 0 ? 'Successful' : 'Not Found'}`,
+    '\u3014 \u2699\uFE0F SEARCH ANALYSIS \u3015',
+    '\u{1F50D} Search Status : Completed',
+    `\u{1F9E9} Match Result : ${match}`,
+    `\u{1F517} Preset Detection : ${n > 0 ? 'Successful' : 'Not Found'}`,
     '',
-    '━━━━━━━━━━━━━━━━━━━━',
+    bar,
     '',
-    '〔 🎞️ ALIGHT MOTION PRESET 〕',
-    `✅ Status : ${status}`,
-    '📦 Format : Alight Motion',
-    '🔗 Preset Link :',
+    '\u3014 \u{1F39E}\uFE0F ALIGHT MOTION PRESET \u3015',
+    `\u2705 Status : ${status}`,
+    '\u{1F4E6} Format : Alight Motion',
+    '\u{1F517} Preset Link :',
     ...links,
     '',
-    '╰━━━━━━━━━━━━━━━━━━━━╯',
+    '\u2570' + bar + '\u256F',
   ].join('\n')
 }
 
