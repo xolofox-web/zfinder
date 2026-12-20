@@ -1386,6 +1386,10 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
   L.push(`🎞 <b>Preset</b>  ${preset}`)
   if (r.deadPresets > 0 && n > 0) L.push(`    ╰ 🧹 ${r.deadPresets} link mati disembunyikan`)
 
+  // Jalur penemuan preset
+  const via = r.presets.find((p) => p.via)?.via
+  if (via && n > 0) L.push(`    └ 📍 Ditemukan dari: ${escapeHtml(via)}`)
+
   // Catatan
   if (r.match?.level === 'possible' && n > 0) {
     L.push('\n⚠️ <i>Kecocokan belum pasti. Pastikan preset sesuai dengan videonya.</i>')

@@ -65,6 +65,7 @@ export type PresetCandidate = {
   state: 'alive' | 'dead' | 'unknown'
   httpStatus?: number
   origin: 'post' | 'creator' // dari postingan yang cocok, atau dari halaman/deskripsi kreator (belum terbukti cocok)
+  via?: string // jalur penemuan, ditampilkan ke pengguna
 }
 
 export type TraceStatus = {
@@ -1400,8 +1401,14 @@ async function resolveCreator(
 
 // ---------- validasi & pemilihan hasil ----------
 
+// Label jalur penemuan preset (ditampilkan ke pengguna)
+const VIA_SOURCE: Record<string, string> = {
+  whatsapp: 'saluran WhatsApp', stored: 'saluran WhatsApp', telegram: 'channel Telegram',
+  youtube: 'YouTube', instagram: 'Instagram', web: 'website', comment: 'komentar / deskripsi video',
+}
+
 async function validatePresets(
-  cands: { url: string; origin: PresetCandidate['origin'] }[],
+  cands: { url: string; origin: PresetCandidate['origin']; via?: string }[],
   budgetMs: number
 ): Promise<PresetCandidate[]> {
   const seen = new Set<string>()
@@ -1415,7 +1422,7 @@ async function validatePresets(
     uniq.slice(0, 5).map(async (c): Promise<PresetCandidate> => {
       const r = await withTimeout<LinkCheck | null>(checkLink(c.url), budgetMs, null)
       const state = r?.state === 'alive' ? 'alive' : r?.state === 'dead' ? 'dead' : 'unknown'
-      return { url: c.url, state, httpStatus: r?.status || undefined, origin: c.origin }
+      return { url: c.url, state, httpStatus: r?.status || undefined, origin: c.origin, via: c.via }
     })
   )
 }
@@ -1853,11 +1860,11 @@ export async function traceCreatorSource(
 
   // 04 · Penemuan preset
   await progress(4, 'run')
-  const cands: { url: string; origin: PresetCandidate['origin'] }[] = []
+  const cands: { url: string; origin: PresetCandidate['origin']; via?: string }[] = []
   if (matchedPost) {
     const found = extractPresetUrls(matchedPost)
-    for (const u of found.preset) cands.push({ url: u, origin: 'post' })
-    for (const u of vseeds.presets) cands.push({ url: u, origin: 'post' })
+    for (const u of found.preset) cands.push({ url: u, origin: 'post', via: matchedPost.source === 'comment' ? VIA_SOURCE.comment : 'postingan yang cocok di ' + (VIA_SOURCE[matchedPost.source] ?? matchedPost.source) })
+    for (const u of vseeds.presets) cands.push({ url: u, origin: 'post', via: VIA_SOURCE.comment })
     // Preset tidak ada di postingan yang cocok: kreator sering menaruhnya di postingan terpisah
     // pada saluran yang sama (beberapa jam sesudah video). Cari di situ dulu.
     const mp = matchedPost
@@ -1870,7 +1877,7 @@ export async function traceCreatorSource(
       for (const p of near) {
         const pr = extractPresetUrls(p).preset
         if (pr.length === 0) continue
-        for (const u of pr) cands.push({ url: u, origin: 'post' })
+        for (const u of pr) cands.push({ url: u, origin: 'post', via: 'postingan lain di saluran yang sama' })
         const jam = Math.round(((p.postedAt ?? t1) - t1) / 3_600_000)
         diag.push('Link preset tidak ada di postingan yang cocok; diambil dari postingan lain di saluran yang sama (' + jam + ' jam dari postingan yang cocok): ' + p.id)
         break
@@ -1889,7 +1896,7 @@ export async function traceCreatorSource(
       await discover(hops, hopState, diag, deadline - 2500, 8)
       const pu = splitLinks(hopState.links.join('\n')).preset
       diag.push(`Penelusuran tautan di postingan: ${hopState.checked.length} halaman dibuka, link preset ditemukan: ${pu.length}`)
-      for (const x of pu) cands.push({ url: x, origin: 'post' })
+      for (const x of pu) cands.push({ url: x, origin: 'post', via: 'halaman tautan perantara (' + hopState.checked.length + ' halaman dibuka)' })
     }
     // Tautan perantara tampil sebagai tombol (supaya pengguna bisa membuka sendiri kalau bot tidak berhasil).
     const notPreset = (x: string) => splitLinks(x).preset.length === 0
@@ -1897,8 +1904,8 @@ export async function traceCreatorSource(
       if (!result.extra.includes(l)) result.extra.unshift(l)
     }
   } else if (!video) {
-    for (const p of creatorPosts.slice(0, 10)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator' })
-    for (const u of splitLinks(src.links.join('\n')).preset) cands.push({ url: u, origin: 'creator' })
+    for (const p of creatorPosts.slice(0, 10)) for (const u of extractPresetUrls(p).preset) cands.push({ url: u, origin: 'creator', via: 'postingan terbaru kreator' })
+    for (const u of splitLinks(src.links.join('\n')).preset) cands.push({ url: u, origin: 'creator', via: 'bio / halaman kreator' })
   }
   if (video && !matchedPost) {
     // Link preset di halaman kreator yang tidak terbukti cocok dengan video: tidak jadi hasil utama.
