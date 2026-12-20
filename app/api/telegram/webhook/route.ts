@@ -1267,6 +1267,7 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
   const presetLinks = result.presets.map((p) => p.url).slice(0, 3)
   if (presetLinks.length > 0) {
     store.incr('trace_ok').catch(() => undefined)
+    if (presetLinks.length === 1 && (await sendTraceCard(chatId, name, result, videoUrl, !!opts.manual, report, presetLinks[0], rows))) return
     await sendTraceMessage(chatId, report + TRACE_NOTE, rows)
     {
       // Tampilkan tiap preset sebagai kartu QR (sama seperti alur lain)
@@ -1479,6 +1480,103 @@ function presetKeyboard(url: string, o: { refId?: string; reported?: boolean; fa
       : { text: '🚩 Laporkan', callback_data: `rp:${refId}` },
   ]
   return { inline_keyboard: [row, row2] }
+}
+
+// Satu pesan: kartu QR + ringkasan penelusuran (dipakai bila hanya ada 1 preset)
+async function sendTraceCard(
+  chatId: number,
+  name: string,
+  r: TraceResult,
+  videoUrl: string | undefined,
+  manual: boolean,
+  report: string,
+  url: string,
+  rows: Btn[][]
+): Promise<boolean> {
+  const s = r.status
+  const D = '━━━━━━━━━━━━━━━━━━'
+  const SRC_NAME: Record<string, string> = {
+    whatsapp: 'WhatsApp',
+    telegram: 'Telegram',
+    youtube: 'YouTube',
+    web: 'Website',
+    instagram: 'Instagram',
+    comment: 'Komentar',
+  }
+  const profil =
+    s.profile === 'ok' ? 'Terbaca' : r.via === 'caption' ? 'Tidak terbaca, pakai deskripsi video' : 'Tidak terbaca'
+  const sumber = r.sources.length > 0 ? r.sources.map((k) => SRC_NAME[k] ?? k).join(', ') : 'Tidak ditemukan'
+  let video = 'Tidak ada yang cocok'
+  if (manual || !r.video) video = 'Dilewati'
+  else if (s.posts !== 'read') video = 'Postingan belum bisa dibaca'
+  else if (r.match) {
+    const pct = Math.round(r.match.score * 100)
+    video = r.match.level === 'exact' ? 'Cocok pasti' : r.match.level === 'confident' ? `Cocok · ${pct}%` : `Mungkin cocok · ${pct}%`
+  }
+  const presetTxt = s.preset === 'unverified' ? '1 ditemukan (belum pasti aktif)' : '1 ditemukan'
+  const via = r.presets.find((p) => p.via)?.via
+
+  // Statistik diambil dari baris "Penelusuran: ..." di laporan lama
+  const line = report.match(/Penelusuran:[^\n]*/)?.[0] ?? ''
+  const g = (re: RegExp) => line.match(re)?.[1]
+  const sumberN = g(/(\d+) sumber/)
+  const linkN = g(/(\d+) link terbaca/)
+  const presetN = g(/(\d+) preset/)
+  const aktifN = g(/\((\d+) aktif/)
+  const stat = [
+    sumberN ? `${sumberN} sumber` : '',
+    linkN ? `${linkN} link` : '',
+    presetN ? `${presetN} preset` : '',
+    aktifN ? `${aktifN} aktif` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
+
+  const L: string[] = [
+    '🎯 <b>PRESET DITEMUKAN</b>',
+    '',
+    (videoUrl && urlOk(videoUrl) ? `<a href="${escapeHtml(videoUrl)}">TikTok</a>` : 'TikTok') + ` · <b>@${escapeHtml(name)}</b>`,
+    '',
+    '<b>PENELUSURAN</b>',
+    `- Profil: ${profil}`,
+    `- Sumber: ${sumber}`,
+    `- Video: ${video}`,
+    `- Preset: ${presetTxt}`,
+  ]
+  if (via) L.push(`  └ 📍 Ditemukan dari: ${escapeHtml(via)}`)
+  L.push(
+    '',
+    D,
+    '',
+    '🎞 <b>PRESET 01</b>',
+    `👤 ${escapeHtml(handle(name))}`,
+    `🔗 <code>${escapeHtml(url)}</code>`,
+    '',
+    '📱 <i>Scan QR untuk membuka di perangkat lain.</i>',
+    '',
+    D
+  )
+  if (stat) L.push('', '<b>STATISTIK</b>', stat)
+  L.push('', '<i>Sumber: bio, komentar, deskripsi, dan postingan publik.</i>')
+  const caption = L.join('\n')
+  if (caption.length > 1000) return false
+
+  let qr: Awaited<ReturnType<typeof makeQrPng>> | undefined
+  try {
+    qr = await makeQrPng(url)
+  } catch {
+    qr = undefined
+  }
+  if (!qr) return false
+
+  const refId = await store.saveRef({ url, videoUrl: videoUrl ?? '', author: name }).catch(() => undefined)
+  const faved = (await store.favoriteUrls(chatId, [url]).catch(() => new Set<string>())).has(url)
+  const own = presetKeyboard(url, { refId, faved }).inline_keyboard
+  const extra = rows
+    .map((row) => row.filter((b) => !/Buka Preset/i.test(String(b.text))))
+    .filter((row) => row.length > 0)
+  const state = await tgSendPhotoFile(chatId, qr, caption, { inline_keyboard: [...own, ...extra] })
+  return state !== 'fail'
 }
 
 async function sendPreset(
