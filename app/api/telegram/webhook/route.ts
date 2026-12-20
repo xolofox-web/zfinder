@@ -1268,7 +1268,15 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
   if (presetLinks.length > 0) {
     store.incr('trace_ok').catch(() => undefined)
     await sendTraceMessage(chatId, report + TRACE_NOTE, rows)
-    await checkPresetLinks(chatId, presetLinks.join('\n'))
+    {
+      // Tampilkan tiap preset sebagai kartu QR (sama seperti alur lain)
+      const pCnt = await store.reportCounts(presetLinks).catch(() => ({}) as Record<string, number>)
+      const pFav = await store.favoriteUrls(chatId, presetLinks).catch(() => new Set<string>())
+      for (let i = 0; i < presetLinks.length; i++) {
+        const u = presetLinks[i]
+        await sendPreset(chatId, { url: u }, i + 1, presetLinks.length, name, videoUrl ?? '', pCnt[u] ?? 0, undefined, pFav.has(u)).catch(() => checkPresetLinks(chatId, u))
+      }
+    }
     return
   }
   const notFoundHead = opts.hadDead ? '🔁 <i>Preset awal sudah mati, jadi profil kreator ditelusuri.</i>\n\n' : ''
