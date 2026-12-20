@@ -1,3 +1,5 @@
+import { createHash as waHash } from 'node:crypto'
+import * as ownerFs from 'node:fs'
 // wa-worker/index.mjs
 // Pembaca Saluran WhatsApp untuk ZFinder. Jalan terus di HP Android lama lewat Termux.
 //
@@ -312,6 +314,10 @@ async function connect() {
   s.ev.on('messages.upsert', ({ messages }) => {
     for (const m of messages ?? []) {
       const jid = m?.key?.remoteJid
+      if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
+      if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
+      if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
+      if (botCmdText(m) === '.ping') { handlePing(s, m, jid).catch((e) => log('.Ping gagal:', e?.message ?? e)); continue }
       if (!jid?.endsWith('@newsletter')) continue
       const code = jidToCode.get(jid)
       if (!code || liveTimers.has(code)) continue
@@ -328,6 +334,521 @@ async function connect() {
       )
     }
   })
+}
+
+// ---- Perintah .Bot (hanya pemilik nomor): ringkasan data bot ----
+function botCmdText(m) {
+  const t = m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? ''
+  return String(t).trim().toLowerCase()
+}
+
+async function handleBotCommand(sock, m, jid, channelMap) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const ALLOWED = allowedIds()
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  const isOwner = ALLOWED.includes(sender)
+  if (!isOwner) {
+    log('.Bot diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  try {
+    await sock.sendMessage(jid, { react: { text: '🕑', key: m.key } }).catch(() => undefined)
+    const H = 3600000
+    const iso = (ms) => new Date(ms).toISOString()
+    const wib = (back) => new Date(Date.now() + 7 * H - back * 24 * H).toISOString().slice(0, 10)
+    const days = Array.from({ length: 7 }, (_, i) => wib(6 - i))
+    const today = days[6]
+    const cnt = async (table, where) => {
+      let q = sb.from(table).select('*', { count: 'exact', head: true })
+      if (where) q = where(q)
+      const { count, error } = await q
+      if (error) throw new Error(table + ': ' + error.message)
+      return count ?? 0
+    }
+    const [users, act24, act7, blocked, ctr] = await Promise.all([
+      cnt('bot_users'),
+      cnt('bot_users', (q) => q.gte('last_seen', iso(Date.now() - 24 * H))),
+      cnt('bot_users', (q) => q.gte('last_seen', iso(Date.now() - 7 * 24 * H))),
+      cnt('bot_blocked'),
+      sb.from('bot_counters').select('day,name,value').in('day', ['total', ...days]),
+    ])
+    if (ctr.error) throw new Error('bot_counters: ' + ctr.error.message)
+    const g = (d, n) => Number((ctr.data ?? []).find((r) => r.day === d && r.name === n)?.value ?? 0)
+    const f = (n) => Number(n).toLocaleString('id-ID')
+
+    let dbTxt = 'n/a'
+    try {
+      const res = await fetch(`${SUPABASE_URL}/rest/v1/`, {
+        headers: { apikey: SUPABASE_SERVICE_ROLE_KEY, Authorization: `Bearer ${SUPABASE_SERVICE_ROLE_KEY}` },
+      })
+      const spec = await res.json()
+      const names = Object.keys(spec?.definitions ?? {})
+      const counts = await Promise.all(names.map((t) => cnt(t).catch(() => 0)))
+      dbTxt = `${f(names.length)} Tables · ${f(counts.reduce((a, b) => a + b, 0))} Rows`
+    } catch (e) {
+      dbTxt = 'gagal dibaca: ' + (e?.message ?? e)
+    }
+
+    const up = Math.floor(process.uptime())
+    const upTxt = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm'
+    const ch = channelMap && typeof channelMap.size === 'number' ? channelMap.size : '-'
+
+    const lines = [
+      '*🤖 ZFINDER STATS*',
+      '━━━━━━━━━━━━━━━━',
+      '',
+      '*👥 USERS*',
+      `Total ${f(users)} · Active ${f(act24)} · Blocked ${f(blocked)}`,
+      '',
+      '*🔎 SEARCH*',
+      `Today ${f(g(today, 'find'))} · Found ${f(g(today, 'find_ok'))} · Empty ${f(g(today, 'find_empty'))}`,
+      `Total ${f(g('total', 'find'))} · Found ${f(g('total', 'find_ok'))} · Empty ${f(g('total', 'find_empty'))}`,
+      `Reports ${f(g('total', 'report'))} · Errors ${f(g('total', 'error'))} · Favorites ${f(g('total', 'fav_add'))}`,
+      '',
+      '*📊 7-DAY ACTIVITY*',
+      ...days.map((d) => `${d.slice(5)} · ${f(g(d, 'find'))}`),
+      '',
+      '*🗄 DATABASE*',
+      dbTxt,
+      '',
+      '*⚙️ WORKER*',
+      `Uptime ${upTxt}`,
+      `Channels ${ch} · RAM ${Math.round(process.memoryUsage().rss / 1048576)} MB`,
+      '',
+      '━━━━━━━━━━━━━━━━',
+      'ZFinder System Overview',
+    ]
+    await sock.sendMessage(jid, { text: lines.join('\n') })
+    await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => undefined)
+  } catch (e) {
+    await sock.sendMessage(jid, { text: '⚠️ .Bot gagal: ' + (e?.message ?? e) }).catch(() => undefined)
+    await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => undefined)
+  }
+}
+
+// ---- Perintah .ping (hanya nomor yang diizinkan): cek bot masih hidup ----
+async function handlePing(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const ALLOWED = allowedIds()
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!ALLOWED.includes(sender)) {
+    log('.Ping diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  try {
+    const t0 = Date.now()
+    await sock.sendMessage(jid, { react: { text: '🕑', key: m.key } })
+    const ms = Date.now() - t0
+    const up = Math.floor(process.uptime())
+    const upTxt = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm'
+    const lines = [
+      '*🏓 ZFINDER · BOT PING*',
+      '',
+      '━━━━━━━━━━━━━━━━',
+      '',
+      '🟢 Status: Online',
+      `⚡ Response: ${ms} ms`,
+      `⏱️ Uptime: ${upTxt}`,
+      '📡 Server: Active',
+      '',
+      'Bot masih berjalan normal.',
+      '',
+      '━━━━━━━━━━━━━━━━',
+      'ZFinder Monitoring System',
+    ]
+    await sock.sendMessage(jid, { text: lines.join('\n') })
+    await sock.sendMessage(jid, { react: { text: '✅', key: m.key } }).catch(() => undefined)
+  } catch (e) {
+    await sock.sendMessage(jid, { react: { text: '❌', key: m.key } }).catch(() => undefined)
+  }
+}
+
+// ---- Penolakan akses: pesan untuk pengirim yang bukan admin ----
+const deniedAt = new Map()
+async function sendDenied(sock, jid) {
+  const now = Date.now()
+  if (now - (deniedAt.get(jid) ?? 0) < 30000) return
+  deniedAt.set(jid, now)
+  const lines = [
+    '🚫 ADMIN ACCESS DENIED',
+    '━━━━━━━━━━━━━━━━━━',
+    '',
+    '⚠️ AKSES DITOLAK!',
+    '',
+    'Maaf, akun kamu tidak memiliki izin untuk mengakses fitur administrator ZFinder.',
+    '',
+    '🔐 ACCESS INFORMATION',
+    '👑 Admin khusus: *Zyxell*',
+    '🛡️ Hak akses: Tidak tersedia',
+    '❌ Status: "UNAUTHORIZED"',
+    '',
+    '📌 Fitur ini hanya dapat digunakan oleh administrator resmi.',
+    '',
+    '━━━━━━━━━━━━━━━━━━',
+    '> 🔒 ZFinder Security System',
+  ]
+  await sock.sendMessage(jid, { text: lines.join('\n') }).catch(() => undefined)
+}
+
+// ---- Manajemen owner: .addowner / .delowner (disimpan di wa-worker/owners.json) ----
+const OWNER_FILE = new URL('./owners.json', import.meta.url)
+const OWNER_BASE = ['6285142014466', '6285694048084', '58012156850386', '159232406065179']
+function loadOwners() {
+  try {
+    const j = JSON.parse(ownerFs.readFileSync(OWNER_FILE, 'utf8'))
+    return Array.isArray(j) ? j : []
+  } catch {
+    return []
+  }
+}
+function saveOwners(list) {
+  ownerFs.writeFileSync(OWNER_FILE, JSON.stringify(list, null, 2))
+}
+function allowedIds() {
+  const ids = [...OWNER_BASE]
+  for (const o of loadOwners()) {
+    ids.push(o.number)
+    for (const l of o.lids ?? []) ids.push(l)
+  }
+  return ids
+}
+function ownerBox(title, intro, name, number, status, role, outro) {
+  return [
+    title,
+    '',
+    intro,
+    '',
+    '┌─ OWNER INFORMATION',
+    '│',
+    `├ Nama : ${name}`,
+    `├ Nomor : ${number}`,
+    `├ Status : ${status}`,
+    `└ Role : ${role}`,
+    '',
+    outro,
+  ].join('\n')
+}
+
+async function handleOwnerCmd(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!OWNER_BASE.includes(sender)) {
+    log('.Owner diabaikan, pengirim bukan owner utama:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  const say = (t) => sock.sendMessage(jid, { text: t })
+  const fail = async (reason) => {
+    const t = [
+      '⚠️ OWNER MANAGEMENT — FAILED',
+      '',
+      'Permintaan tidak dapat diproses.',
+      '',
+      `Alasan: ${reason}`,
+      '',
+      'Silakan periksa kembali nomor pengguna atau status Owner sebelum mencoba kembali.',
+    ]
+    await say(t.join('\n'))
+    await react('❌')
+  }
+  try {
+    await react('🕑')
+    const raw = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+    const parts = raw.split(/\s+/)
+    const add = parts[0].toLowerCase() === '.addowner'
+    const cmdName = add ? '.addowner' : '.delowner'
+    let num = String(parts[1] ?? '').replace(/\D/g, '')
+    if (num.startsWith('0')) num = '62' + num.slice(1)
+    else if (num.startsWith('8')) num = '62' + num
+    if (!/^\d{8,15}$/.test(num)) {
+      const t = [
+        '⚠️ OWNER MANAGEMENT — INVALID FORMAT',
+        '',
+        '✦ Permintaan gagal diproses!',
+        '',
+        'Format perintah yang digunakan tidak sesuai dengan ketentuan sistem.',
+        '',
+        '┌─ PANDUAN PENGGUNAAN',
+        '│',
+        `├ Command : "${cmdName}"`,
+        `├ Format : "${cmdName} <nomor>"`,
+        `├ Contoh : "${cmdName} 6281234567890"`,
+        '└ Status : ❌ Invalid Format',
+        '',
+        '💡 PETUNJUK',
+        'Pastikan nomor menggunakan kode negara (62), tanpa tanda "+", spasi, atau karakter tambahan.',
+        '',
+        '⟳ Silakan periksa kembali format perintah dan coba ulangi permintaan Anda.',
+      ]
+      await say(t.join('\n'))
+      await react('❌')
+      return
+    }
+    const list = loadOwners()
+    const idx = list.findIndex((o) => o.number === num)
+    if (add) {
+      if (OWNER_BASE.includes(num) || idx >= 0) return await fail('Nomor tersebut sudah terdaftar sebagai Owner.')
+      let lid = null
+      try {
+        const res = await sock.onWhatsApp(num)
+        if (Array.isArray(res) && res[0] && res[0].exists === false) return await fail('Nomor tidak terdaftar di WhatsApp.')
+        lid = res?.[0]?.lid ?? null
+      } catch {}
+      if (!lid) {
+        try { lid = await sock?.signalRepository?.lidMapping?.getLIDForPN?.(num + '@s.whatsapp.net') } catch {}
+      }
+      const name = parts.slice(2).join(' ').slice(0, 40) || '-'
+      list.push({ number: num, name, lids: lid ? [numOf(lid)] : [] })
+      saveOwners(list)
+      await sock.sendMessage(jid, { text: ['✦ ADD OWNER — SUCCESS', '', 'Berhasil menambahkan pengguna sebagai Owner.', '', '┌─ OWNER INFORMATION', '│', `├ Nama : @${num}`, `├ Nomor : ${num}`, '├ Status : Active', '└ Role : Owner', '', 'Akses Owner kini telah diberikan kepada pengguna tersebut.'].join('\n'), mentions: [num + '@s.whatsapp.net'] })
+    } else {
+      if (OWNER_BASE.includes(num)) return await fail('Owner utama tidak dapat dihapus.')
+      if (idx < 0) return await fail('Nomor tersebut bukan Owner.')
+      const gone = list.splice(idx, 1)[0]
+      saveOwners(list)
+      await sock.sendMessage(jid, { text: ['✦ DELETE OWNER — SUCCESS', 'Berhasil menghapus akses Owner dari pengguna.', '┌─ OWNER INFORMATION', '│', `├ Nama : @${num}`, `├ Nomor : ${num}`, '├ Status : Removed', '└ Role : User', 'Hak akses Owner pengguna tersebut telah dicabut.'].join('\n'), mentions: [num + '@s.whatsapp.net'] })
+    }
+    await react('✅')
+  } catch (e) {
+    await fail('Terjadi kesalahan: ' + (e?.message ?? e)).catch(() => undefined)
+  }
+}
+
+// ---- Perintah .find / .cari (khusus owner): memakai API website + cache bersama ----
+const WEB_BASE = (process.env.WEB_BASE || 'https://zfinder.my.id').replace(/\/$/, '')
+const WA_REPORT_HIDE = 5
+const WA_MAX_PRESETS = 6
+const waSha = (s) => waHash('sha1').update(s).digest('hex')
+const waDay = () => new Date(Date.now() + 7 * 3600000).toISOString().slice(0, 10)
+const waNorm = (u) => {
+  try {
+    const x = new URL(u.trim())
+    return `${x.hostname.toLowerCase()}${x.pathname.replace(/\/+$/, '')}`
+  } catch {
+    return u.trim().toLowerCase()
+  }
+}
+const waFindKey = (u) => 'find:' + waSha(waNorm(u)).slice(0, 20)
+const waQueryKey = (q) => 'q:' + waSha(q.trim().toLowerCase()).slice(0, 20)
+const waIncr = (name) => sb.rpc('bot_incr', { p_day: waDay(), p_name: name }).then(() => undefined, () => undefined)
+async function waKvGet(key) {
+  const { data, error } = await sb.from('bot_kv').select('value').eq('key', key).gt('expires_at', new Date().toISOString()).maybeSingle()
+  if (error) throw new Error(error.message)
+  return data ? data.value : null
+}
+async function waKvSet(key, value, sec) {
+  const { error } = await sb.from('bot_kv').upsert({ key, value, expires_at: new Date(Date.now() + sec * 1000).toISOString() }, { onConflict: 'key' })
+  if (error) throw new Error(error.message)
+}
+async function waCallApi(path, params) {
+  const res = await fetch(`${WEB_BASE}${path}?${new URLSearchParams(params)}`, { cache: 'no-store', signal: AbortSignal.timeout(45000) })
+  const json = await res.json().catch(() => null)
+  if (!res.ok || !json?.ok) throw new Error(json?.error || `Permintaan ${path} gagal (${res.status})`)
+  return json
+}
+async function waRetry(fn) {
+  try {
+    return await fn()
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : ''
+    if (!/timeout|timed out|fetch failed|network|econn|etimedout|abort|\b5\d\d\b|\b429\b/i.test(msg)) throw e
+    await new Promise((r) => setTimeout(r, 400))
+    return fn()
+  }
+}
+const waHttp = (v) => (typeof v === 'string' && /^https?:\/\//i.test(v) ? v : undefined)
+const waName = (raw, fb) => {
+  if (!raw) return fb
+  if (typeof raw === 'string') return raw
+  return String(raw.unique_id || raw.uniqueId || raw.nickname || fb)
+}
+const waSource = (p) => {
+  const raw = String(p?.source ?? p?.from ?? p?.origin ?? '').toLowerCase()
+  if (/comment|komentar/.test(raw)) return 'Dari komentar'
+  if (/owner|author|caption|desc|pemilik/.test(raw)) return 'Dari pemilik video'
+  return undefined
+}
+async function waFindPresets(videoUrl) {
+  const json = await waCallApi('/api/find', { url: videoUrl })
+  const dw = json.data || {}
+  const vd = json.video || dw.video || {}
+  const author = waName(json.author || vd.author || dw.author, 'Unknown')
+  const s = vd.stats || vd.statistics || json.stats || dw.stats || {}
+  const music = vd.music || json.music || dw.music || {}
+  const src = Array.isArray(json.presets) ? json.presets : Array.isArray(dw.presets) ? dw.presets : []
+  const presets = src
+    .map((p) => ({ url: String(p?.url || ''), size: p?.size ? String(p.size) : undefined, author: waName(p?.author, author), source: waSource(p) }))
+    .filter((p) => /^https?:\/\//i.test(p.url))
+  return {
+    video: {
+      author,
+      views: s.play_count ?? s.views ?? vd.play_count,
+      likes: s.digg_count ?? s.likes ?? vd.digg_count,
+      comments: s.comment_count ?? s.comments ?? vd.comment_count,
+      musicTitle: typeof music.title === 'string' ? music.title : undefined,
+      playUrl: waHttp(vd.hdplay) ?? waHttp(vd.play) ?? waHttp(dw.rawVideoUrl),
+      cover: waHttp(vd.cover) ?? waHttp(dw.cover),
+    },
+    presets,
+  }
+}
+
+const WA_ALIGHT = /(^|\.)alightcreative\.com$|(^|\.)alightmotion\.com$|(^|\.)alight\.link$/i
+async function waProbe(url) {
+  try {
+    if (!WA_ALIGHT.test(new URL(url).hostname)) return 'unknown'
+    const res = await fetch(url, {
+      method: 'GET',
+      redirect: 'follow',
+      headers: { 'User-Agent': 'Mozilla/5.0 (compatible; ZFinderBot/1.0)', Accept: 'text/html' },
+      signal: AbortSignal.timeout(2500),
+    })
+    res.body?.cancel().catch(() => undefined)
+    if (res.status === 404 || res.status === 410) return 'dead'
+    return res.ok ? 'alive' : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+async function waFilterAlive(items) {
+  const cands = items.slice(0, 12)
+  const keys = cands.map((c) => 'alive:' + waSha(c.url).slice(0, 20))
+  const known = {}
+  try {
+    const { data } = await sb.from('bot_kv').select('key,value').in('key', keys).gt('expires_at', new Date().toISOString())
+    const byKey = new Map((data ?? []).map((r) => [r.key, r.value === true]))
+    cands.forEach((c, i) => {
+      if (byKey.has(keys[i])) known[c.url] = byKey.get(keys[i])
+    })
+  } catch {}
+  const unknown = cands.filter((c) => !(c.url in known))
+  const probed = await Promise.all(unknown.map(async (c) => ({ c, st: await waProbe(c.url) })))
+  for (const { c, st } of probed) {
+    if (st === 'unknown') continue
+    const ok = st === 'alive'
+    known[c.url] = ok
+    waKvSet('alive:' + waSha(c.url).slice(0, 20), ok, ok ? 6 * 3600 : 24 * 3600).catch(() => undefined)
+  }
+  const dead = cands.filter((c) => known[c.url] === false)
+  return { alive: items.filter((i) => !dead.includes(i)), dead }
+}
+async function waReportCounts(urls) {
+  const out = {}
+  if (urls.length === 0) return out
+  const ids = [...new Set(urls.map((u) => waSha(u).slice(0, 10)))]
+  const { data, error } = await sb.from('bot_reports').select('id,report_count').in('id', ids)
+  if (error) throw new Error(error.message)
+  const byId = new Map((data ?? []).map((r) => [String(r.id), Number(r.report_count)]))
+  for (const u of urls) out[u] = byId.get(waSha(u).slice(0, 10)) ?? 0
+  return out
+}
+
+const waFmt = (n) => (n === undefined || n === null || n === '' || Number.isNaN(Number(n)) || Number(n) === 0 ? '-' : Number(n).toLocaleString('id-ID'))
+async function handleFindCmd(sock, m, jid) {
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) {
+    log('.Find/.cari diabaikan, pengirim bukan pemilik:', jid)
+    await sendDenied(sock, jid)
+    return
+  }
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  const say = (t) => sock.sendMessage(jid, { text: t })
+  const raw = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  const cmd = raw.split(/\s+/)[0].toLowerCase()
+  const arg = raw.slice(cmd.length).trim()
+  try {
+    await react('🕑')
+    if (cmd === '.find') {
+      if (!/^https?:\/\//i.test(arg)) {
+        await say('⚠️ Format: .find https://www.tiktok.com/...')
+        await react('❌')
+        return
+      }
+      let found = null
+      try { found = await waKvGet(waFindKey(arg)) } catch {}
+      if (found) {
+        waIncr('wa_cache_hit')
+      } else {
+        found = await waRetry(() => waFindPresets(arg))
+        waKvSet(waFindKey(arg), found, found.presets.length > 0 ? 3600 : 600).catch(() => undefined)
+      }
+      waIncr('wa_find')
+      const { video, presets: all } = found
+      const counts = await waReportCounts(all.map((p) => p.url)).catch(() => ({}))
+      const visible = all.filter((p) => (counts[p.url] ?? 0) < WA_REPORT_HIDE)
+      const hl = await Promise.race([
+        waFilterAlive(visible),
+        new Promise((r) => setTimeout(() => r({ alive: visible, dead: [] }), 3000)),
+      ])
+      const okSet = new Set(hl.alive.map((p) => p.url))
+      const shown = visible.filter((p) => okSet.has(p.url)).slice(0, WA_MAX_PRESETS)
+      waIncr(shown.length === 0 ? 'wa_find_empty' : 'wa_find_ok')
+      const head = [
+        `🎬 *@${String(video.author).replace(/^@/, '')}*`,
+        `👁 ${waFmt(video.views)} · ❤️ ${waFmt(video.likes)} · 💬 ${waFmt(video.comments)}`,
+      ]
+      if (video.musicTitle) head.push(`🎵 ${video.musicTitle}`)
+      if (shown.length === 0) {
+        head.push('', all.length > 0 ? '⚠️ *Preset tidak tersedia*\nSemua preset video ini dilaporkan mati atau sudah tidak aktif.' : '⚠️ *Preset tidak ditemukan*\nVideo ini tidak punya preset yang terdeteksi.')
+        await say(head.join('\n'))
+      } else {
+        head.push('', `🎞 *PRESET (${shown.length})*`)
+        shown.forEach((p, i) => {
+          head.push('', `${i + 1}. ${p.url}`)
+          const info = [p.size, p.source].filter(Boolean).join(' · ')
+          if (info) head.push(`   ${info}`)
+        })
+        await say(head.join('\n'))
+      }
+    } else {
+      if (!arg) {
+        await say('⚠️ Format: .cari kata kunci')
+        await react('❌')
+        return
+      }
+      let items = null
+      try { items = await waKvGet(waQueryKey(arg)) } catch {}
+      if (!items) {
+        const json = await waRetry(() => waCallApi('/api/search', { q: arg }))
+        const list = Array.isArray(json.items) ? json.items : []
+        items = list
+          .map((it) => ({
+            id: String(it.id || it.aweme_id || ''),
+            url: String(it.url || it.share_url || ''),
+            title: typeof it.title === 'string' && it.title ? it.title : 'Tanpa Judul',
+            author: typeof it.author === 'object' && it.author !== null ? String(it.author.uniqueId || it.author.unique_id || 'Anonim') : String(it.author || 'Anonim'),
+            platform: String(it.platform || 'TikTok'),
+          }))
+          .filter((it) => /^https?:\/\//i.test(it.url))
+        waKvSet(waQueryKey(arg), items, 900).catch(() => undefined)
+      }
+      waIncr('wa_search')
+      if (items.length === 0) {
+        await say(`🔎 Tidak ada hasil untuk "${arg}".`)
+      } else {
+        const out = [`🔎 *HASIL: ${arg}*`]
+        items.slice(0, 8).forEach((it, i) => {
+          out.push('', `${i + 1}. ${String(it.title).slice(0, 80)}`, `   @${it.author} · ${it.platform}`, `   ${it.url}`)
+        })
+        out.push('', 'Kirim .find <link> untuk mencari preset-nya.')
+        await say(out.join('\n'))
+      }
+    }
+    await react('✅')
+  } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e)
+    const friendly = /aborted|timeout|timed out|fetch failed|econn|etimedout/i.test(msg) ? 'Server pencari sedang lambat atau tidak merespons. Coba kirim ulang sebentar lagi.' : msg
+    await say('⚠️ ' + friendly).catch(() => undefined)
+    await react('❌')
+  }
 }
 
 process.on('unhandledRejection', (e) => log('unhandledRejection:', e?.message ?? e))
