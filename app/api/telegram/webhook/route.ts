@@ -1150,7 +1150,7 @@ const LINE = '━━━━━━━━━━━━━━━'
 const TRACE_NOT_FOUND =
   '❌ <b>Preset tidak ditemukan</b>\n╰ Preset hanya bisa ditemukan kalau pembuat video mencantumkan link-nya (deskripsi, komentar, atau sumber lain milik kreator).'
 
-const TRACE_NOTE = `\n\n${LINE}\n<i>Hasil bergantung pada bio TikTok dan postingan publik kreator.</i>`
+const TRACE_NOTE = `\n\n${LINE}\n<i>Hasil diambil dari bio, komentar, deskripsi video, dan postingan publik kreator.</i>`
 
 const TRACE_INFO_BTN = { text: 'ℹ️ Alur penelusuran', callback_data: 'menu:alur' }
 
