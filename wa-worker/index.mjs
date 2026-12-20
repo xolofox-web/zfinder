@@ -1108,6 +1108,48 @@ async function handlePilih(sock, m, jid) {
   await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + pick.url } }, jid)
 }
 
+async function sendMenuCard(sock, jid, name, own, bodyText) {
+  try {
+    if (typeof lib.generateWAMessageFromContent !== 'function') throw new Error('generateWAMessageFromContent tidak tersedia')
+    const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
+    const sections = [
+      { title: 'Pencarian', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari preset lewat kata kunci'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
+      { title: 'Koleksi', rows: [row('.history', 'Riwayat pencarian terakhir'), row('.fav <nomor>', 'Simpan ke favorit'), row('.favs', 'Lihat daftar favorit'), row('.delfav <nomor>', 'Hapus dari favorit'), row('.report <nomor>', 'Laporkan preset mati')] },
+      { title: 'Sistem', rows: [row('.bot', 'Info bot'), row('.ping', 'Cek kecepatan respons'), row('.menu', 'Tampilkan menu ini')] },
+      { title: 'Owner', rows: [row('.addowner <nomor>', 'Tambah owner'), row('.delowner <nomor>', 'Hapus owner')] },
+    ]
+    const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
+    const buttons = [btn('single_select', { title: '📋 Pilih Menu', sections })]
+    if (own) buttons.push(btn('cta_url', { display_text: '👤 Owner', url: 'https://wa.me/' + own, merchant_url: 'https://wa.me/' + own }))
+    buttons.push(btn('quick_reply', { display_text: '🏓 Ping', id: '.ping' }))
+    const site = process.env.WEBSITE_URL
+    if (site) buttons.push(btn('cta_url', { display_text: '🌐 Website', url: site, merchant_url: site }))
+    const I = lib.proto.Message.InteractiveMessage
+    const content = {
+      viewOnceMessage: {
+        message: {
+          messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
+          interactiveMessage: I.create({
+            header: I.Header.create({ title: '✦ ZFinder ✦  |  Prefix: .', hasMediaAttachment: false }),
+            body: I.Body.create({ text: bodyText }),
+            footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
+            nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
+          }),
+        },
+      },
+    }
+    const msg = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id })
+    await sock.relayMessage(jid, msg.message, {
+      messageId: msg.key.id,
+      additionalNodes: [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }],
+    })
+    return true
+  } catch (e) {
+    log('.Menu tombol gagal:', e?.message ?? e)
+    return false
+  }
+}
+
 async function handleMenuCmd(sock, m, jid) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
@@ -1167,7 +1209,8 @@ async function handleMenuCmd(sock, m, jid) {
     if (ownerFs.existsSync(bannerUrl)) {
       await sock.sendMessage(jid, { image: ownerFs.readFileSync(bannerUrl), caption: '✦ ZFINDER BOT ✦' }).catch(() => undefined)
     }
-    await sock.sendMessage(jid, { text: lines.join('\n') })
+    const sent = await sendMenuCard(sock, jid, name, own, lines.join('\n'))
+    if (!sent) await sock.sendMessage(jid, { text: lines.join('\n') })
     await react('✅')
   } catch (e) {
     await sock.sendMessage(jid, { text: '⚠️ ' + (e?.message ?? e) }).catch(() => undefined)
