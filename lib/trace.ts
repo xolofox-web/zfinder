@@ -126,7 +126,7 @@ Tujuannya menemukan Saluran WhatsApp serta sumber lain yang dibagikan kreator â€
 <b>02 Â· SUMBER KREATOR</b>
 <blockquote>Dari bio dan halaman link-in-bio, sistem mencari semua sumber publik milik kreator: Saluran WhatsApp, Channel Telegram, Channel YouTube, profil Instagram, dan halaman website (misalnya halaman unduhan).
 
-Kalau yang dibagikan cuma satu tautan "perantara" (mis. halaman unduhan, channel YouTube, atau profil Instagram) dan bukan link preset langsung, sistem membukanya dan mengikuti tautan di dalamnya sampai 2 tingkat, sampai ketemu link preset Alight Motion atau kehabisan waktu. Ini berlaku untuk tautan dari aplikasi mana pun, bukan cuma TikTok.
+Kalau yang dibagikan cuma satu tautan "perantara" (mis. halaman unduhan, channel YouTube, atau profil Instagram) dan bukan link preset langsung, sistem membukanya dan mengikuti tautan di dalamnya beberapa tingkat, sampai ketemu link preset Alight Motion atau kehabisan waktu. Ini berlaku untuk tautan dari aplikasi mana pun, bukan cuma TikTok.
 
 <i>Yang tetap tidak bisa dibaca dari server: isi Grup WhatsApp dan grup Telegram privat (keduanya butuh bergabung terlebih dahulu), serta profil Instagram yang mewajibkan login. Linknya tetap ditampilkan sebagai tombol supaya bisa dibuka manual.</i></blockquote>
 

@@ -1398,6 +1398,11 @@ function renderTraceReport(name: string, r: TraceResult, videoUrl: string | unde
     const lines = r.checked.slice(0, 5).map((c) => `    ╰ ${c.ok ? '✅' : '❌'} <code>${escapeHtml(shortUrl(c.url))}</code>`)
     L.push(`\n🔗 <b>Tautan yang diperiksa</b>\n${lines.join('\n')}`)
   }
+  // Statistik penelusuran
+  if (r.checked.length > 0 || r.links.length > 0) {
+    const aktif = r.presets.filter((p) => p.state === 'alive').length
+    L.push(`\n📊 <i>Penelusuran: ${r.sources.length} sumber kreator · ${r.checked.length} halaman dibuka · ${r.links.length} link terbaca · ${n} preset (${aktif} aktif)</i>`)
+  }
   return L.join('\n')
 }
 
