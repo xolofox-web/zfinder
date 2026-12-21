@@ -899,7 +899,7 @@ function buildFindCaption(video, arg, shown) {
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
-  if (!text || /^\.(find|cari)(\s|$)/i.test(text)) return false
+  if (!text || text.startsWith('.')) return false
   const hit = text.match(/https?:\/\/(?:[\w-]+\.)*tiktok\.com\/\S+/i)
   if (!hit) return false
   if (m?.key?.fromMe && text !== hit[0]) return false
