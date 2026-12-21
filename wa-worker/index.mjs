@@ -314,6 +314,19 @@ async function connect() {
   s.ev.on('messages.upsert', ({ messages }) => {
     for (const m of messages ?? []) {
       const jid = m?.key?.remoteJid
+      let bid = ''
+      const mm = m?.message?.viewOnceMessage?.message ?? m?.message ?? {}
+      const nf = mm.interactiveResponseMessage?.nativeFlowResponseMessage
+      if (nf) { try { bid = JSON.parse(nf.paramsJson || '{}').id || '' } catch {} }
+      bid = bid || mm.buttonsResponseMessage?.selectedButtonId || mm.templateButtonReplyMessage?.selectedId || mm.listResponseMessage?.singleSelectReply?.selectedRowId || ''
+      if (!bid && mm.interactiveResponseMessage) {
+        const t = String(mm.interactiveResponseMessage.body?.text ?? '')
+        bid = /riwayat/i.test(t) ? '.history' : /laporkan/i.test(t) ? '.report 1' : /favorit/i.test(t) ? '.fav 1' : ''
+        log('Balasan tombol tanpa id:', t)
+      }
+      if (typeof bid === 'string' && bid.startsWith('.')) { log('Tombol ditekan:', bid); m.message = { conversation: bid }; m.zfBtn = true }
+      else if (mm.interactiveResponseMessage || mm.buttonsResponseMessage) log('Balasan tombol tak terbaca:', Object.keys(mm).join(','))
+      if (m.zfBtn && /^\.(fav|favs|history|report)(\s|$)/.test(bid)) { runBtn(s, m, jid, bid).catch((e) => log('Tombol gagal:', e?.message ?? e)); continue }
       const ir = m?.message?.interactiveResponseMessage ?? m?.message?.viewOnceMessage?.message?.interactiveResponseMessage
       if (ir) {
         let rid = ''
@@ -901,6 +914,25 @@ function buildFindCaption(video, arg, shown) {
   const full = build([...links, ...hint])
   if (full.length <= 1000) return { text: full, extra: '' }
   return { text: build(['(daftar link ada di pesan berikutnya)']), extra: [...links, ...hint].join('\n') }
+}
+
+async function runBtn(sock, m, jid, cmd) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) return
+  const label = cmd.startsWith('.fav ') ? 'Simpan ke favorit' : cmd === '.favs' ? 'Daftar favorit' : cmd === '.history' ? 'Riwayat pencarian' : 'Laporkan preset'
+  let failed = false
+  const proxy = new Proxy(sock, { get(t, k) {
+    if (k === 'sendMessage') return (j, c, o) => { if (c?.react?.text === '\u274C') failed = true; return t.sendMessage(j, c, o) }
+    const v = t[k]
+    return typeof v === 'function' ? v.bind(t) : v
+  } })
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  await react('\u{1F550}')
+  try { await handleListCmd(proxy, m, jid) } catch (e) { failed = true; log('Tombol gagal:', e?.message ?? e) }
+  await react(failed ? '\u274C' : '\u2705')
+  await sock.sendMessage(jid, { text: (failed ? '\u274C Tidak berhasil: ' : '\u2705 Berhasil: ') + label }).catch(() => undefined)
 }
 
 const autoSeen = new Map()
