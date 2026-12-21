@@ -921,10 +921,22 @@ async function runBtn(sock, m, jid, cmd) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
   if (!allowedIds().includes(sender)) return
-  const label = cmd.startsWith('.fav ') ? 'Simpan ke favorit' : cmd === '.favs' ? 'Daftar favorit' : cmd === '.history' ? 'Riwayat pencarian' : 'Laporkan preset'
+  const kind = cmd.startsWith('.fav ') ? 'fav' : cmd === '.favs' ? 'favs' : cmd === '.history' ? 'history' : 'report'
+  const card = (title, lines) => [
+    '\u256D\u2500\u300C ' + title + ' \u300D',
+    '\u2502',
+    ...lines.map((l) => (l === '' ? '\u2502' : '\u2502 ' + l)),
+    '\u2502',
+    '\u2570\u2500 ZFINDER \u2014 PRESET FINDER',
+  ].join('\n')
   let failed = false
+  const out = []
   const proxy = new Proxy(sock, { get(t, k) {
-    if (k === 'sendMessage') return (j, c, o) => { if (c?.react?.text === '\u274C') failed = true; return t.sendMessage(j, c, o) }
+    if (k === 'sendMessage') return (j, c, o) => {
+      if (c?.react) { if (c.react.text === '\u274C') failed = true; return Promise.resolve() }
+      if (typeof c?.text === 'string' && !c.mentions) { out.push(c.text); return Promise.resolve() }
+      return t.sendMessage(j, c, o)
+    }
     const v = t[k]
     return typeof v === 'function' ? v.bind(t) : v
   } })
@@ -932,7 +944,23 @@ async function runBtn(sock, m, jid, cmd) {
   await react('\u{1F550}')
   try { await handleListCmd(proxy, m, jid) } catch (e) { failed = true; log('Tombol gagal:', e?.message ?? e) }
   await react(failed ? '\u274C' : '\u2705')
-  await sock.sendMessage(jid, { text: (failed ? '\u274C Tidak berhasil: ' : '\u2705 Berhasil: ') + label }).catch(() => undefined)
+  const why = String(out[0] ?? '').split('\n')[0].replace(/^[^\p{L}\p{N}]+/u, '').slice(0, 40) || 'Preset sudah tersimpan'
+  let text = ''
+  if (kind === 'fav') {
+    text = failed
+      ? card('\u26A0\uFE0F FAVORIT \u2014 GAGAL', ['Preset tidak dapat ditambahkan', 'ke daftar favorit.', '', '\u{1F50E} Alasan : ' + why, '\u{1F4E6} Status : Failed', '', 'Periksa kembali daftar favorit', 'sebelum mencoba lagi.'])
+      : card('\u2B50 FAVORIT \u2014 BERHASIL', ['Preset berhasil ditambahkan ke', 'daftar favorit kamu.', '', '\u{1F4E6} Status : Saved', '\u{1F517} Preset : Berhasil disimpan', '', 'Gunakan .favs untuk melihat', 'daftar preset favorit kamu.'])
+  } else if (kind === 'history' || kind === 'favs') {
+    text = failed
+      ? card('\u26A0\uFE0F RIWAYAT \u2014 GAGAL', ['Riwayat pencarian tidak dapat', 'dimuat saat ini.', '', '\u{1F4CA} Status : Failed', '\u{1F50E} Data : Unavailable', '', 'Silakan coba kembali beberapa', 'saat lagi.'])
+      : card('\u{1F558} RIWAYAT \u2014 BERHASIL', ['Riwayat pencarian berhasil', 'ditemukan dan ditampilkan.', '', '\u{1F4CA} Status : Loaded', '\u{1F50E} Data : Available', '', 'Berikut daftar pencarian', 'yang pernah kamu lakukan.'])
+  } else {
+    text = failed
+      ? card('\u26A0\uFE0F LAPORAN \u2014 GAGAL', ['Laporan tidak dapat diproses', 'oleh sistem ZFinder.', '', '\u{1F4E1} Status : Failed', '\u{1F4CB} Report : Not Submitted', '', 'Kemungkinan link tidak valid', 'atau laporan sudah dikirim.', '', 'Silakan periksa kembali dan', 'coba beberapa saat lagi.'])
+      : card('\u{1F6A8} LAPORAN \u2014 BERHASIL', ['Laporan berhasil dikirim', 'ke sistem ZFinder.', '', '\u{1F4E1} Status : Submitted', '\u{1F4CB} Report : Received', '\u{1F517} Link : Recorded', '', 'Terima kasih telah membantu', 'meningkatkan kualitas database', 'preset ZFinder.'])
+  }
+  await sock.sendMessage(jid, { text }).catch(() => undefined)
+  if (!failed && (kind === 'history' || kind === 'favs')) for (const t of out) await sock.sendMessage(jid, { text: t }).catch(() => undefined)
 }
 
 const autoSeen = new Map()
