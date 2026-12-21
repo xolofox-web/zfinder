@@ -966,6 +966,7 @@ async function runBtn(sock, m, jid, cmd) {
 }
 
 const lastFind = new Map()
+const deepSet = new Set()
 const forceFresh = new Set()
 async function handleUlang(sock, m, jid) {
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
@@ -974,7 +975,7 @@ async function handleUlang(sock, m, jid) {
   if (!allowedIds().includes(sender)) return
   const url = lastFind.get(jid)
   if (!url) { await sock.sendMessage(jid, { text: '\u26A0\uFE0F Belum ada pencarian di chat ini. Tempel link video dulu.' }); return }
-  forceFresh.add(url)
+  forceFresh.add(url); deepSet.add(url)
   await sock.sendMessage(jid, { text: '\u{1F504} Mencari ulang dari awal (tanpa cache)...' }).catch(() => undefined)
   await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + url } }, jid)
 }
@@ -1059,13 +1060,13 @@ async function handleFindCmd(sock, m, jid) {
       const okSet = new Set(hl.alive.map((p) => p.url))
       let shown = visible.filter((p) => okSet.has(p.url)).slice(0, WA_MAX_PRESETS)
     let traceNote = ''
-    if (shown.length === 0 && video?.author && video.author !== 'Unknown') {
+    if ((deepSet.delete(arg) || shown.length === 0) && video?.author && video.author !== 'Unknown') {
       await react('🔎')
       try {
         const tr = await waTrace(arg, video.author)
         const tp = (tr.presets ?? []).filter((p) => /^https?:\/\//i.test(p.url))
         if (tp.length > 0) {
-          shown = tp.slice(0, WA_MAX_PRESETS).map((p) => ({ url: p.url, author: video.author, source: 'creator', srcLabel: p.origin === 'post' ? 'Creator Post' : 'Creator Profile' }))
+          shown = [...shown, ...tp.filter((p) => !shown.some((x) => x.url === p.url))].slice(0, WA_MAX_PRESETS).map((p) => ({ url: p.url, author: video.author, source: 'creator', srcLabel: p.origin === 'post' ? 'Creator Post' : 'Creator Profile' }))
         } else {
           traceNote = 'Penelusuran kreator: ' + (WA_TRACE_NOTE[tr.failure] ?? 'tidak ada preset yang terverifikasi')
         }
@@ -1327,7 +1328,7 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
       ' 5  │ \u{1F4CB} FITUR TERKAIT',
       '┗━━━━━━━━━━━━━━━━━━━━┛',
     ].join('\n') : ''
-    if (cnt === 0) buttons.push(btn('quick_reply', { display_text: '\u{1F504} Cari ulang', id: '.ulang' }))
+    buttons.push(btn('quick_reply', { display_text: '\u{1F504} Cari ulang', id: '.ulang' }))
     const qr = (text, id) => buttons.push(btn('quick_reply', { display_text: text, id }))
     if (cnt > 0) {
       qr('\u2B50 Favorit', cnt === 1 ? '.fav 1' : '.favs')
