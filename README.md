@@ -126,3 +126,4 @@ Next.js 14 tidak punya binary SWC untuk `android/arm64`, sehingga `npm run dev` 
 ## 📄 Lisensi
 
 Tambahkan lisensi sesuai kebutuhan proyekmu.
+# zfinder
