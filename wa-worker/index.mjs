@@ -336,6 +336,7 @@ async function connect() {
       if (/^\.link\s+https?:\/\//i.test(String(m?.message?.conversation ?? ''))) { s.sendMessage(jid, { text: m.message.conversation.slice(6).trim() }).catch(() => undefined); continue }
       if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
+      if (botCmdText(m) === '.ulang') { handleUlang(s, m, jid).catch((e) => log('.Ulang gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -963,6 +964,20 @@ async function runBtn(sock, m, jid, cmd) {
   if (!failed && (kind === 'history' || kind === 'favs')) for (const t of out) await sock.sendMessage(jid, { text: t }).catch(() => undefined)
 }
 
+const lastFind = new Map()
+const forceFresh = new Set()
+async function handleUlang(sock, m, jid) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) return
+  const url = lastFind.get(jid)
+  if (!url) { await sock.sendMessage(jid, { text: '\u26A0\uFE0F Belum ada pencarian di chat ini. Tempel link video dulu.' }); return }
+  forceFresh.add(url)
+  await sock.sendMessage(jid, { text: '\u{1F504} Mencari ulang dari awal (tanpa cache)...' }).catch(() => undefined)
+  await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + url } }, jid)
+}
+
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
@@ -1008,7 +1023,7 @@ async function handleFindCmd(sock, m, jid) {
       }
       let found = null
       let fromCache = false
-      try { found = await waKvGet(waFindKey(arg)) } catch {}
+      try { found = forceFresh.delete(arg) ? null : await waKvGet(waFindKey(arg)) } catch {}
       if (found) {
         waIncr('wa_cache_hit')
         fromCache = true
@@ -1018,6 +1033,7 @@ async function handleFindCmd(sock, m, jid) {
       }
       waIncr('wa_find')
       const { video, presets: all } = found
+      lastFind.set(jid, arg)
       const counts = await waReportCounts(all.map((p) => p.url)).catch(() => ({}))
       const visible = all.filter((p) => (counts[p.url] ?? 0) < WA_REPORT_HIDE)
       const hl = await Promise.race([
@@ -1294,6 +1310,7 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
       ' 5  │ \u{1F4CB} FITUR TERKAIT',
       '┗━━━━━━━━━━━━━━━━━━━━┛',
     ].join('\n') : ''
+    if (cnt === 0) buttons.push(btn('quick_reply', { display_text: '\u{1F504} Cari ulang', id: '.ulang' }))
     const qr = (text, id) => buttons.push(btn('quick_reply', { display_text: text, id }))
     if (cnt > 0) {
       qr('\u2B50 Favorit', cnt === 1 ? '.fav 1' : '.favs')
