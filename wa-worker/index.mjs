@@ -314,6 +314,13 @@ async function connect() {
   s.ev.on('messages.upsert', ({ messages }) => {
     for (const m of messages ?? []) {
       const jid = m?.key?.remoteJid
+      const ir = m?.message?.interactiveResponseMessage ?? m?.message?.viewOnceMessage?.message?.interactiveResponseMessage
+      if (ir) {
+        let rid = ''
+        try { rid = JSON.parse(ir.nativeFlowResponseMessage?.paramsJson || '{}').id || '' } catch {}
+        if (typeof rid === 'string' && rid.startsWith('.')) m.message = { conversation: rid }
+      }
+      if (/^\.link\s+https?:\/\//i.test(String(m?.message?.conversation ?? ''))) { s.sendMessage(jid, { text: m.message.conversation.slice(6).trim() }).catch(() => undefined); continue }
       if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
@@ -890,16 +897,7 @@ function buildFindCaption(video, arg, shown) {
     '╰━━━━━━━━━━━━━━━━━━━━╯',
   ].join('\n')
   const links = shown.map((p, i) => (shown.length === 1 ? '➤ ' : '➤ ' + (i + 1) + '. ') + p.url)
-  const nm = shown.length === 1 ? '1' : '<nomor>'
-  const hint = [
-    '',
-    '┌─ AKSI CEPAT ──────────',
-    `│ \u{1F4BE} Simpan : .fav ${nm}`,
-    `│ \u{1F6A9} Laporkan mati : .report ${nm}`,
-    '│ \u2B50 Favorit saya : .favs',
-    '│ \u{1F552} Riwayat : .history',
-    '└───────────────',
-  ]
+  const hint = []
   const full = build([...links, ...hint])
   if (full.length <= 1000) return { text: full, extra: '' }
   return { text: build(['(daftar link ada di pesan berikutnya)']), extra: [...links, ...hint].join('\n') }
@@ -989,11 +987,11 @@ async function handleFindCmd(sock, m, jid) {
       ]
       if (video.musicTitle) head.push(`🎵 ${video.musicTitle}`)
       const cr = shown.length > 0 ? buildFindCaption(video, arg, shown) : { text: buildNotFoundCaption(video, arg, all.length > 0, traceNote), extra: '' }
-      let sent = await waSendMediaCard(sock, jid, video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length > 0)
+      let sent = await waSendMediaCard(sock, jid, video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length)
       if (!sent && fromCache) {
         try {
           const fresh = await waFindPresets(arg)
-          sent = await waSendMediaCard(sock, jid, fresh.video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length > 0)
+          sent = await waSendMediaCard(sock, jid, fresh.video, cr.text, shown.length === 1 ? shown[0].url : null, shown.length)
           waKvSet(waFindKey(arg), fresh, fresh.presets.length > 0 ? 3600 : 600).catch(() => undefined)
         } catch (e) { log('Ambil ulang video gagal:', e?.message ?? e) }
       }
@@ -1209,17 +1207,20 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
     if (!buf) throw new Error('video tidak terunduh')
     const media = await lib.prepareWAMessageMedia({ video: buf, mimetype: 'video/mp4' }, { upload: sock.waUploadToServer })
     const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
-    const sections = [
-      {
-        title: '\u{1F4CB} FITUR TERKAIT',
-        rows: [
-          ...(found ? [row('\u{1F517} Link preset', 'Kirim ulang link preset: .pilih <nomor>')] : []),
-          row('\u2B50 Favorit', 'Lihat daftar favorit: .favs'),
-          row('\u{1F558} Riwayat', 'Riwayat pencarian terakhir: .history'),
-          ...(found ? [row('\u{1F6A8} Laporkan', 'Laporkan preset mati: .report <nomor>')] : []),
-        ],
-      },
-    ]
+    
+    const cnt = found === true ? 1 : Number(found) || 0
+    const act = (title, description, id) => ({ title, description, id })
+    const nP = Math.min(cnt, 3)
+    const sections = [{
+      title: '\u{1F4CB} FITUR TERKAIT',
+      rows: [
+        ...(openUrl ? [act('\u{1F517} Link preset', 'Kirim link preset', '.link ' + openUrl)] : []),
+        ...Array.from({ length: nP }, (_, k) => act('\u{1F4BE} Simpan preset' + (nP > 1 ? ' ' + (k + 1) : ''), 'Simpan ke favorit', '.fav ' + (k + 1))),
+        act('\u2B50 Favorit', 'Lihat daftar favorit', '.favs'),
+        act('\u{1F558} Riwayat', 'Riwayat pencarian terakhir', '.history'),
+        ...Array.from({ length: nP }, (_, k) => act('\u{1F6A8} Laporkan' + (nP > 1 ? ' ' + (k + 1) : ''), 'Laporkan preset mati', '.report ' + (k + 1))),
+      ],
+    }]
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
     if (openUrl) buttons.push(btn('cta_url', { display_text: '🔗 Buka Preset', url: openUrl, merchant_url: openUrl }))
