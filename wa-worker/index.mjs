@@ -890,7 +890,16 @@ function buildFindCaption(video, arg, shown) {
     '╰━━━━━━━━━━━━━━━━━━━━╯',
   ].join('\n')
   const links = shown.map((p, i) => (shown.length === 1 ? '➤ ' : '➤ ' + (i + 1) + '. ') + p.url)
-  const hint = shown.length > 1 ? ['', 'Simpan dengan .fav <nomor> atau laporkan dengan .report <nomor>.'] : []
+  const nm = shown.length === 1 ? '1' : '<nomor>'
+  const hint = [
+    '',
+    '┌─ AKSI CEPAT ──────────',
+    `│ \u{1F4BE} Simpan : .fav ${nm}`,
+    `│ \u{1F6A9} Laporkan mati : .report ${nm}`,
+    '│ \u2B50 Favorit saya : .favs',
+    '│ \u{1F552} Riwayat : .history',
+    '└───────────────',
+  ]
   const full = build([...links, ...hint])
   if (full.length <= 1000) return { text: full, extra: '' }
   return { text: build(['(daftar link ada di pesan berikutnya)']), extra: [...links, ...hint].join('\n') }
