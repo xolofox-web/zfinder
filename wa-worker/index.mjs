@@ -337,6 +337,7 @@ async function connect() {
       if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.ulang') { handleUlang(s, m, jid).catch((e) => log('.Ulang gagal:', e?.message ?? e)); continue }
+      if (botCmdText(m) === '.log') { handleLogCmd(s, m, jid).catch((e) => log('.Log gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -978,6 +979,21 @@ async function handleUlang(sock, m, jid) {
   await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + url } }, jid)
 }
 
+async function handleLogCmd(sock, m, jid) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) { await sendDenied(sock, jid); return }
+  const fsm = await import('node:fs')
+  let raw = null
+  for (const p of ['worker.log', 'wa-worker/worker.log']) { try { raw = fsm.readFileSync(p, 'utf8'); break } catch {} }
+  if (raw === null) { await sock.sendMessage(jid, { text: '\u26A0\uFE0F File worker.log tidak ditemukan.' }); return }
+  const ev = raw.split('\n').filter((l) => l.trim() && !/postingan dibaca|^nohup/.test(l)).slice(-10)
+  const body = ev.length ? ev.map((l) => '\u2502 ' + l.slice(0, 80)) : ['\u2502 Belum ada kejadian.']
+  const text = ['\u256D\u2500\u300C \u{1F4DD} LOG AKTIVITAS \u300D', '\u2502', ...body, '\u2502', '\u2502 Jam log memakai UTC (WIB \u2212 7)', '\u2570\u2500 ZFINDER \u2014 PRESET FINDER'].join('\n')
+  await sock.sendMessage(jid, { text })
+}
+
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
@@ -1300,6 +1316,7 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
     if (openUrl) buttons.push(btn('cta_url', { display_text: '🔗 Buka Preset', url: openUrl, merchant_url: openUrl }))
+    if (openUrl) buttons.push(btn('cta_copy', { display_text: '\u{1F4CB} Salin Link', copy_code: openUrl }))
     const tbl = cnt > 0 ? '\n\n' + [
       '┏━━━━━━━━━━━━━━━━━━━━┓',
       ' No │ Aksi',
