@@ -1340,6 +1340,8 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
       const rows = buttons.map((bt, i) => { let p = {}; try { p = JSON.parse(bt.buttonParamsJson) } catch {} ; return ' ' + (i + 1) + '  \u2502 ' + (p.display_text || p.title || '') })
       return '\n\n' + ['\u250F' + '\u2501'.repeat(20) + '\u2513', ' No \u2502 Aksi', ...FIX.map((x, i) => ' ' + (i + 1) + '  \u2502 ' + x), '\u2517' + '\u2501'.repeat(20) + '\u251B'].join('\n')
     }
+    const keep4 = buttons.filter((bt) => { let p = {}; try { p = JSON.parse(bt.buttonParamsJson) } catch {} ; return bt.name === 'single_select' || /Cari ulang|Favorit|Riwayat/.test(p.display_text || '') })
+    buttons.splice(0, buttons.length, ...keep4)
     const I = lib.proto.Message.InteractiveMessage
     const content = {
       viewOnceMessage: {
