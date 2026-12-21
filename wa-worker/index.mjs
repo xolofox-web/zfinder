@@ -1336,8 +1336,9 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
       if (cnt === 1) qr('\u{1F6A8} Laporkan', '.report 1')
     }
     const mk = () => {
+      const FIX = ['\u{1F4CB} Fitur Terkait', '\u{1F504} Cari ulang', '\u2B50 Favorit', '\u{1F558} Riwayat']
       const rows = buttons.map((bt, i) => { let p = {}; try { p = JSON.parse(bt.buttonParamsJson) } catch {} ; return ' ' + (i + 1) + '  \u2502 ' + (p.display_text || p.title || '') })
-      return '\n\n' + ['\u250F' + '\u2501'.repeat(20) + '\u2513', ' No \u2502 Aksi', ...rows, '\u2517' + '\u2501'.repeat(20) + '\u251B'].join('\n')
+      return '\n\n' + ['\u250F' + '\u2501'.repeat(20) + '\u2513', ' No \u2502 Aksi', ...FIX.map((x, i) => ' ' + (i + 1) + '  \u2502 ' + x), '\u2517' + '\u2501'.repeat(20) + '\u251B'].join('\n')
     }
     const I = lib.proto.Message.InteractiveMessage
     const content = {
