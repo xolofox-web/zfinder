@@ -1224,6 +1224,22 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
     if (openUrl) buttons.push(btn('cta_url', { display_text: '🔗 Buka Preset', url: openUrl, merchant_url: openUrl }))
+    const tbl = cnt > 0 ? '\n\n' + [
+      '┏━━━━━━━━━━━━━━━━━━━━┓',
+      ' No │ Aksi',
+      ' 1  │ \u{1F517} Link preset',
+      ' 2  │ \u2B50 Favorit',
+      ' 3  │ \u{1F558} Riwayat',
+      ' 4  │ \u{1F6A8} Laporkan',
+      ' 5  │ \u{1F4CB} FITUR TERKAIT',
+      '┗━━━━━━━━━━━━━━━━━━━━┛',
+    ].join('\n') : ''
+    const qr = (text, id) => buttons.push(btn('quick_reply', { display_text: text, id }))
+    if (cnt > 0) {
+      qr('\u2B50 Favorit', cnt === 1 ? '.fav 1' : '.favs')
+      qr('\u{1F558} Riwayat', '.history')
+      if (cnt === 1) qr('\u{1F6A8} Laporkan', '.report 1')
+    }
     const I = lib.proto.Message.InteractiveMessage
     const content = {
       viewOnceMessage: {
@@ -1231,7 +1247,7 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
           messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
           interactiveMessage: I.create({
             header: I.Header.create({ title: '', hasMediaAttachment: true, ...media }),
-            body: I.Body.create({ text: caption }),
+            body: I.Body.create({ text: caption.length + tbl.length <= 1500 ? caption + tbl : caption }),
             footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
             nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
           }),
