@@ -1210,9 +1210,15 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
     const media = await lib.prepareWAMessageMedia({ video: buf, mimetype: 'video/mp4' }, { upload: sock.waUploadToServer })
     const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
     const sections = [
-      ...(found ? [{ title: 'Hasil ini', rows: [row('.fav <nomor>', 'Simpan preset ke favorit'), row('.report <nomor>', 'Laporkan preset mati')] }] : []),
-      { title: 'Cari lagi', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari lewat kata kunci'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
-      { title: 'Koleksi', rows: [row('.history', 'Riwayat pencarian terakhir'), row('.favs', 'Lihat daftar favorit')] },
+      {
+        title: '\u{1F4CB} FITUR TERKAIT',
+        rows: [
+          ...(found ? [row('\u{1F517} Link preset', 'Kirim ulang link preset: .pilih <nomor>')] : []),
+          row('\u2B50 Favorit', 'Lihat daftar favorit: .favs'),
+          row('\u{1F558} Riwayat', 'Riwayat pencarian terakhir: .history'),
+          ...(found ? [row('\u{1F6A8} Laporkan', 'Laporkan preset mati: .report <nomor>')] : []),
+        ],
+      },
     ]
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Fitur Terkait', sections })]
