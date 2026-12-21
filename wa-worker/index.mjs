@@ -1335,6 +1335,10 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
       qr('\u{1F558} Riwayat', '.history')
       if (cnt === 1) qr('\u{1F6A8} Laporkan', '.report 1')
     }
+    const mk = () => {
+      const rows = buttons.map((bt, i) => { let p = {}; try { p = JSON.parse(bt.buttonParamsJson) } catch {} ; return ' ' + (i + 1) + '  \u2502 ' + (p.display_text || p.title || '') })
+      return '\n\n' + ['\u250F' + '\u2501'.repeat(20) + '\u2513', ' No \u2502 Aksi', ...rows, '\u2517' + '\u2501'.repeat(20) + '\u251B'].join('\n')
+    }
     const I = lib.proto.Message.InteractiveMessage
     const content = {
       viewOnceMessage: {
@@ -1342,7 +1346,7 @@ async function waSendMediaCard(sock, jid, video, caption, openUrl, found = true)
           messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
           interactiveMessage: I.create({
             header: I.Header.create({ title: '', hasMediaAttachment: true, ...media }),
-            body: I.Body.create({ text: caption.length + tbl.length <= 1500 ? caption + tbl : caption }),
+            body: I.Body.create({ text: (() => { const t = mk(); return caption.length + t.length <= 1500 ? caption + t : caption })() }),
             footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
             nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
           }),
