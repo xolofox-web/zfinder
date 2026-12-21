@@ -316,6 +316,7 @@ async function connect() {
       const jid = m?.key?.remoteJid
       if (botCmdText(m) === '.bot') { handleBotCommand(s, m, jid, jidToCode).catch((e) => log('.Bot gagal:', e?.message ?? e)); continue }
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
+      if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
       if (/^\.pilih(\s|$)/.test(botCmdText(m))) { handlePilih(s, m, jid).catch((e) => log('.Pilih gagal:', e?.message ?? e)); continue }
@@ -893,6 +894,27 @@ function buildFindCaption(video, arg, shown) {
   const full = build([...links, ...hint])
   if (full.length <= 1000) return { text: full, extra: '' }
   return { text: build(['(daftar link ada di pesan berikutnya)']), extra: [...links, ...hint].join('\n') }
+}
+
+const autoSeen = new Map()
+function autoFind(sock, m, jid) {
+  const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  if (!text || /^\.(find|cari)(\s|$)/i.test(text)) return false
+  const hit = text.match(/https?:\/\/(?:[\w-]+\.)*tiktok\.com\/\S+/i)
+  if (!hit) return false
+  if (m?.key?.fromMe && text !== hit[0]) return false
+  const url = hit[0].replace(/[)\].,!?]+$/, '')
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) return false
+  const now = Date.now()
+  const key = jid + '|' + url
+  if (now - (autoSeen.get(key) ?? 0) < 60000) return true
+  autoSeen.set(key, now)
+  if (autoSeen.size > 500) for (const [k, t] of autoSeen) if (now - t > 60000) autoSeen.delete(k)
+  handleFindCmd(sock, { ...m, message: { conversation: '.find ' + url } }, jid).catch((e) => log('Auto-find gagal:', e?.message ?? e))
+  return true
 }
 
 async function handleFindCmd(sock, m, jid) {
