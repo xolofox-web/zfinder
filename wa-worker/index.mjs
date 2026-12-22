@@ -1059,11 +1059,7 @@ async function handleOwnerCard(sock, m, jid) {
   const banner = rd('owner-banner.jpg') || rd('banner.jpg')
   const avatar = rd('owner-profile.jpg')
   const caption = [
-    '\u{1F464} *zyxell*',
-    'Owner: zyxell',
-    'Ini Ownernya',
-    '',
-    'Contact owner di bawah ya kak',
+    'Contact owner di atas ya kak',
     'jika ingin bertanya tentang bot bisa langsung chat saja',
     '',
     'Channel:',
