@@ -1075,7 +1075,7 @@ async function handleOwnerCard(sock, m, jid) {
     log('Kirim banner gagal:', e?.message ?? e)
     await sock.sendMessage(jid, banner ? { image: banner, caption } : { text: caption })
   }
-  const vcard = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:zyxell', 'ORG:Developer: zyxell;', 'TEL;type=CELL;type=VOICE;waid=' + own + ':+' + own, 'END:VCARD'].join('\n')
+  const vcard = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:zyxell', 'ORG:zyxell;', 'TEL;type=CELL;type=VOICE;waid=' + own + ':+' + own, 'X-WA-BIZ-NAME:zyxell', 'X-WA-BIZ-DESCRIPTION:Developer: zyxell', 'END:VCARD'].join('\n')
   await sock.sendMessage(jid, { contacts: { displayName: 'zyxell', contacts: [{ vcard }] } })
 }
 
