@@ -340,6 +340,7 @@ async function connect() {
       if (botCmdText(m) === '.log') { handleLogCmd(s, m, jid).catch((e) => log('.Log gagal:', e?.message ?? e)); continue }
       if (/^\.(public|self)$/.test(botCmdText(m))) { handleModeCmd(s, m, jid, botCmdText(m) === '.public').catch((e) => log('.Mode gagal:', e?.message ?? e)); continue }
       if (/^\.(profile|stats)$/.test(botCmdText(m))) { handleInfoCmd(s, m, jid, botCmdText(m).slice(1)).catch((e) => log('.Info gagal:', e?.message ?? e)); continue }
+      if (botCmdText(m) === '.owner') { handleOwnerCard(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -1047,6 +1048,36 @@ async function handleInfoCmd(sock, m, jid, kind) {
   await sock.sendMessage(jid, { text })
 }
 
+const OWNER_CHANNEL = process.env.WA_OWNER_CHANNEL || 'https://whatsapp.com/channel/0029VbCxvIN2Jl8BEre7xj2q'
+const OWNER_SITE = process.env.WA_OWNER_SITE || 'https://zyxell.my.id'
+async function handleOwnerCard(sock, m, jid) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!isOk(sender)) { await sendDenied(sock, jid); return }
+  const rd = (n) => { try { return zfFs.readFileSync(new URL('./' + n, import.meta.url)) } catch { return null } }
+  const banner = rd('owner-banner.jpg') || rd('banner.jpg')
+  const avatar = rd('owner-profile.jpg')
+  const caption = [
+    '\u{1F464} *zyxell*',
+    'Owner: zyxell',
+    'Ini Ownernya',
+    '',
+    'Contact owner di bawah ya kak',
+    'jika ingin bertanya tentang bot bisa langsung chat saja',
+    '',
+    'Channel:',
+    OWNER_CHANNEL,
+    '',
+    'Website: ' + OWNER_SITE,
+  ].join('\n')
+  const contextInfo = avatar ? { externalAdReply: { title: 'zyxell', body: 'Owner: zyxell', thumbnail: avatar, mediaType: 1, sourceUrl: 'https://wa.me/' + own } } : undefined
+  if (banner) await sock.sendMessage(jid, { image: banner, caption, contextInfo })
+  else await sock.sendMessage(jid, { text: caption, contextInfo })
+  const vcard = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:zyxell', 'ORG:Developer: zyxell;', 'TEL;type=CELL;type=VOICE;waid=' + own + ':+' + own, 'END:VCARD'].join('\n')
+  await sock.sendMessage(jid, { contacts: { displayName: 'zyxell', contacts: [{ vcard }] } })
+}
+
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
@@ -1479,7 +1510,7 @@ async function sendMenuCard(sock, jid, name, own, bodyText) {
     ]
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Pilih Menu', sections })]
-    if (own) buttons.push(btn('cta_url', { display_text: '👤 Owner', url: 'https://wa.me/' + own, merchant_url: 'https://wa.me/' + own }))
+    buttons.push(btn('quick_reply', { display_text: '\u{1F464} Owner', id: '.owner' }))
     buttons.push(btn('quick_reply', { display_text: '🏓 Ping', id: '.ping' }))
     const site = process.env.WEBSITE_URL
     if (site) buttons.push(btn('cta_url', { display_text: '🌐 Website', url: site, merchant_url: site }))
