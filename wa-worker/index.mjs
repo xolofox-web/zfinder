@@ -1530,7 +1530,7 @@ async function sendMenuCard(sock, jid, name, own, bodyText) {
     ]
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Pilih Menu', sections })]
-    if (own) buttons.push(btn('cta_url', { display_text: '\u{1F464} Owner', url: 'https://wa.me/' + own, merchant_url: 'https://wa.me/' + own }))
+    buttons.push(btn('quick_reply', { display_text: '\u{1F464} Owner', id: '.owner' }))
     buttons.push(btn('quick_reply', { display_text: '🏓 Ping', id: '.ping' }))
     const site = process.env.WEBSITE_URL
     if (site) buttons.push(btn('cta_url', { display_text: '🌐 Website', url: site, merchant_url: site }))
