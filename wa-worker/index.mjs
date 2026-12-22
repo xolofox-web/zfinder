@@ -1489,7 +1489,7 @@ async function sendMenuCard(sock, jid, name, own, bodyText) {
         message: {
           messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 },
           interactiveMessage: I.create({
-            header: I.Header.create({ title: '✦ ZFinder ✦  |  Prefix: .', hasMediaAttachment: false }),
+            header: I.Header.create({ title: '', hasMediaAttachment: false }),
             body: I.Body.create({ text: bodyText }),
             footer: I.Footer.create({ text: 'ZFinder · Preset Finder' }),
             nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
@@ -1528,16 +1528,16 @@ async function handleMenuCmd(sock, m, jid) {
     const lines = [
       '\u2726 ZFINDER BOT \u2726',
       '',
-      `\u{1F44B} Halo, @${name}!`,
-      'Aku asisten *ZFinder*. Temukan preset Alight Motion dari berbagai platform, simpan preset favorit, lihat riwayat pencarian, dan pantau sistem langsung dari WhatsApp.',
+      `\u{1F44B} Halo, *@${name}*`,
+      'Aku asisten *ZFinder.* Temukan preset Alight Motion dari berbagai platform, simpan preset favorit, lihat riwayat pencarian, dan pantau sistem langsung dari WhatsApp.',
       '',
-      ...box('\u25C8 INFO BOT', ['Nama : Zfinder', 'Prefix : .', `Uptime : ${upTxt}`, 'Owner : zyxell']),
+      ...box('\u25C8 INFO BOT', ['Nama : Zfinder', `Uptime : ${upTxt}`, 'Owner : zyxell']),
       ...box('\u{1F50E} PENCARIAN PRESET', ['.find', '.cari', '.pilih']),
       ...box('\u2B50 KOLEKSI PRESET', ['.history', '.fav', '.favs', '.delfav', '.report']),
       ...box('\u{1F4CA} INFORMASI USER', ['.profile', '.stats', '.bot', '.ping', '.menu']),
       ...box('\u{1F451} OWNER MANAGEMENT', ['.addowner', '.delowner']),
-      '\u2726 ZFinder \u00B7 Preset Finder',
-      'Search Smarter. Find Presets.',
+      '> \u2726 ZFinder \u00B7 Preset Finder',
+      '> Search Smarter. Find Presets',
     ]
     const bannerUrl = new URL('./banner.jpg', import.meta.url)
     if (ownerFs.existsSync(bannerUrl)) {
