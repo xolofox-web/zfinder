@@ -338,6 +338,7 @@ async function connect() {
       if (/^\.(addowner|delowner)(\s|$)/.test(botCmdText(m))) { handleOwnerCmd(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.ulang') { handleUlang(s, m, jid).catch((e) => log('.Ulang gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.log') { handleLogCmd(s, m, jid).catch((e) => log('.Log gagal:', e?.message ?? e)); continue }
+      if (/^\.(public|self)$/.test(botCmdText(m))) { handleModeCmd(s, m, jid, botCmdText(m) === '.public').catch((e) => log('.Mode gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -972,7 +973,7 @@ async function handleUlang(sock, m, jid) {
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!allowedIds().includes(sender)) return
+  if (!isOk(sender)) return
   const url = lastFind.get(jid)
   if (!url) { await sock.sendMessage(jid, { text: '\u26A0\uFE0F Belum ada pencarian di chat ini. Tempel link video dulu.' }); return }
   forceFresh.add(url); deepSet.add(url)
@@ -995,6 +996,36 @@ async function handleLogCmd(sock, m, jid) {
   await sock.sendMessage(jid, { text })
 }
 
+const zfFs = process.getBuiltinModule('node:fs')
+const MODE_FILE = new URL('./mode.json', import.meta.url)
+let waPublic = false
+try { waPublic = JSON.parse(zfFs.readFileSync(MODE_FILE, 'utf8')).public === true } catch {}
+const pubHits = new Map()
+function isOk(sender) { return allowedIds().includes(sender) || waPublic }
+function canUse(sender) {
+  if (allowedIds().includes(sender)) return true
+  if (!waPublic) return false
+  const now = Date.now()
+  const arr = (pubHits.get(sender) ?? []).filter((t) => now - t < 60000)
+  if (arr.length >= 5) return false
+  arr.push(now)
+  pubHits.set(sender, arr)
+  return true
+}
+async function handleModeCmd(sock, m, jid, on) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!allowedIds().includes(sender)) { await sendDenied(sock, jid); return }
+  waPublic = on
+  try { zfFs.writeFileSync(MODE_FILE, JSON.stringify({ public: on })) } catch (e) { log('Simpan mode gagal:', e?.message ?? e) }
+  const lines = on
+    ? ['Bot sekarang bisa dipakai semua orang.', '', '\u{1F513} Mode : Public', '\u{1F50D} Akses : Pencarian terbuka', '\u{1F512} Owner : Tetap terkunci', '', 'Batas non-owner: 5 pencarian/menit.', 'Gunakan .self untuk mengunci lagi.']
+    : ['Bot sekarang hanya untuk owner.', '', '\u{1F512} Mode : Self', '\u{1F50D} Akses : Owner saja', '', 'Gunakan .public untuk membuka akses.']
+  const text = ['\u256D\u2500\u300C ' + (on ? '\u{1F513} MODE PUBLIC' : '\u{1F512} MODE SELF') + ' \u300D', '\u2502', ...lines.map((l) => (l === '' ? '\u2502' : '\u2502 ' + l)), '\u2502', '\u2570\u2500 ZFINDER \u2014 PRESET FINDER'].join('\n')
+  await sock.sendMessage(jid, { text })
+}
+
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
@@ -1006,7 +1037,7 @@ function autoFind(sock, m, jid) {
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!allowedIds().includes(sender)) return false
+  if (!isOk(sender)) return false
   const now = Date.now()
   const key = jid + '|' + url
   if (now - (autoSeen.get(key) ?? 0) < 60000) return true
@@ -1020,7 +1051,7 @@ async function handleFindCmd(sock, m, jid) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!allowedIds().includes(sender)) {
+  if (!canUse(sender)) {
     log('.Find/.cari diabaikan, pengirim bukan pemilik:', jid)
     await sendDenied(sock, jid)
     return
@@ -1397,7 +1428,7 @@ async function handlePilih(sock, m, jid) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!allowedIds().includes(sender)) {
+  if (!isOk(sender)) {
     log('.Pilih diabaikan, pengirim bukan pemilik:', jid)
     await sendDenied(sock, jid)
     return
