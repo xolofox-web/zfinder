@@ -339,6 +339,7 @@ async function connect() {
       if (botCmdText(m) === '.ulang') { handleUlang(s, m, jid).catch((e) => log('.Ulang gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.log') { handleLogCmd(s, m, jid).catch((e) => log('.Log gagal:', e?.message ?? e)); continue }
       if (/^\.(public|self)$/.test(botCmdText(m))) { handleModeCmd(s, m, jid, botCmdText(m) === '.public').catch((e) => log('.Mode gagal:', e?.message ?? e)); continue }
+      if (/^\.(profile|stats)$/.test(botCmdText(m))) { handleInfoCmd(s, m, jid, botCmdText(m).slice(1)).catch((e) => log('.Info gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -1026,6 +1027,26 @@ async function handleModeCmd(sock, m, jid, on) {
   await sock.sendMessage(jid, { text })
 }
 
+async function handleInfoCmd(sock, m, jid, kind) {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+  if (!isOk(sender)) { await sendDenied(sock, jid); return }
+  const isOwn = allowedIds().includes(sender)
+  const box = (t, a) => ['\u256D\u2500\u300C ' + t + ' \u300D', '\u2502', ...a.map((x) => '\u2502 ' + x), '\u2502', '\u2570\u2500 ZFINDER \u2014 PRESET FINDER'].join('\n')
+  const up = Math.floor(process.uptime())
+  const upTxt = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm'
+  let text
+  if (kind === 'profile') {
+    text = box('\u{1F464} PROFIL', ['\u{1F4DB} Nama : ' + String(m?.pushName || '-').slice(0, 30), '\u{1F4DE} Nomor : ' + (sender || '-'), '\u{1F396}\uFE0F Status : ' + (isOwn ? 'Owner' : 'User')])
+  } else {
+    let n = '-'
+    if (isOwn) { try { const r = await sb.from('wa_history').select('*', { count: 'exact', head: true }).eq('owner', WA_OWNER); n = String(r.count ?? '-') } catch {} }
+    text = box('\u{1F4CA} STATISTIK', ['\u{1F50E} Pencarian tersimpan : ' + n, '\u23F1\uFE0F Uptime bot : ' + upTxt, '\u{1F513} Mode : ' + (waPublic ? 'Public' : 'Self')])
+  }
+  await sock.sendMessage(jid, { text })
+}
+
 const autoSeen = new Map()
 function autoFind(sock, m, jid) {
   const text = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
@@ -1492,7 +1513,7 @@ async function handleMenuCmd(sock, m, jid) {
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!allowedIds().includes(sender)) {
+  if (!isOk(sender)) {
     log('.Menu diabaikan, pengirim bukan pemilik:', jid)
     await sendDenied(sock, jid)
     return
@@ -1503,45 +1524,20 @@ async function handleMenuCmd(sock, m, jid) {
     const up = Math.floor(process.uptime())
     const upTxt = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm'
     const name = String(m?.pushName || 'Owner').slice(0, 30)
+    const box = (t, a) => ['\u250C\u2500 \u3014 ' + t + ' \u3015', ...a.map((x) => '\u2502 \u25E6 ' + x), '\u2514' + '\u2500'.repeat(14), '']
     const lines = [
-      '*✦ ZFINDER BOT ✦*',
+      '\u2726 ZFINDER BOT \u2726',
       '',
-      `👋 Halo, *${name}*!`,
-      'Aku asisten ZFinder. Cari preset dari link video, simpan favorit, dan pantau sistem langsung dari WhatsApp.',
+      `\u{1F44B} Halo, @${name}!`,
+      'Aku asisten *ZFinder*. Temukan preset Alight Motion dari berbagai platform, simpan preset favorit, lihat riwayat pencarian, dan pantau sistem langsung dari WhatsApp.',
       '',
-      '┌─ 〔 ◈ INFO BOT 〕',
-      '│ ◦ Nama : ZFinder',
-      '│ ◦ Prefix : .',
-      `│ ◦ Uptime : ${upTxt}`,
-      `│ ◦ Owner tambahan : ${loadOwners().length}`,
-      '└──────────────',
-      '',
-      '┌─ 〔 🔎 PENCARIAN 〕',
-      '│ ◦ .find <link>',
-      '│ ◦ .cari <kata kunci>',
-      '│ ◦ .pilih <nomor>',
-      '└──────────────',
-      '',
-      '┌─ 〔 ⭐ KOLEKSI 〕',
-      '│ ◦ .history',
-      '│ ◦ .fav <nomor>',
-      '│ ◦ .favs',
-      '│ ◦ .delfav <nomor>',
-      '│ ◦ .report <nomor>',
-      '└──────────────',
-      '',
-      '┌─ 〔 ⚙️ SISTEM 〕',
-      '│ ◦ .bot',
-      '│ ◦ .ping',
-      '│ ◦ .menu',
-      '└──────────────',
-      '',
-      '┌─ 〔 👑 OWNER 〕',
-      '│ ◦ .addowner <nomor>',
-      '│ ◦ .delowner <nomor>',
-      '└──────────────',
-      '',
-      '✦ ZFinder · Prefix: .',
+      ...box('\u25C8 INFO BOT', ['Nama : Zfinder', 'Prefix : .', `Uptime : ${upTxt}`, 'Owner : zyxell']),
+      ...box('\u{1F50E} PENCARIAN PRESET', ['.find', '.cari', '.pilih']),
+      ...box('\u2B50 KOLEKSI PRESET', ['.history', '.fav', '.favs', '.delfav', '.report']),
+      ...box('\u{1F4CA} INFORMASI USER', ['.profile', '.stats', '.bot', '.ping', '.menu']),
+      ...box('\u{1F451} OWNER MANAGEMENT', ['.addowner', '.delowner']),
+      '\u2726 ZFinder \u00B7 Preset Finder',
+      'Search Smarter. Find Presets.',
     ]
     const bannerUrl = new URL('./banner.jpg', import.meta.url)
     if (ownerFs.existsSync(bannerUrl)) {
