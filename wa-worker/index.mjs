@@ -1073,7 +1073,7 @@ async function handleOwnerCard(sock, m, jid) {
       const media = await lib.prepareWAMessageMedia({ image: banner }, { upload: sock.waUploadToServer })
       const bt = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
       const url = (text, u) => bt('cta_url', { display_text: text, url: u, merchant_url: u })
-      const buttons = [url('\u{1F464} Chat Owner', 'https://wa.me/' + own), url('\u{1F4E2} Channel', OWNER_CHANNEL), url('\u{1F310} Website', OWNER_SITE)]
+      const buttons = [url('\u{1F464} Chat Owner', 'https://wa.me/6285142014466'), url('\u{1F4E2} Channel', OWNER_CHANNEL), url('\u{1F310} Website', OWNER_SITE)]
       const I = lib.proto.Message.InteractiveMessage
       const body = ['\u{1F464} *zyxell*', 'Owner: zyxell', 'Ini Ownernya', '', 'Contact owner di bawah ya kak', 'jika ingin bertanya tentang bot bisa langsung chat saja'].join('\n')
       const content = { viewOnceMessage: { message: { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 }, interactiveMessage: I.create({
