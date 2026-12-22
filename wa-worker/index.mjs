@@ -1068,6 +1068,25 @@ async function handleOwnerCard(sock, m, jid) {
     'Website: ' + OWNER_SITE,
   ].join('\n')
   const contextInfo = avatar ? { externalAdReply: { title: 'zyxell', body: 'Owner: zyxell', thumbnail: avatar, mediaType: 1, sourceUrl: 'https://wa.me/' + own } } : undefined
+  try {
+    if (banner && typeof lib.prepareWAMessageMedia === 'function') {
+      const media = await lib.prepareWAMessageMedia({ image: banner }, { upload: sock.waUploadToServer })
+      const bt = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
+      const url = (text, u) => bt('cta_url', { display_text: text, url: u, merchant_url: u })
+      const buttons = [url('\u{1F464} Chat Owner', 'https://wa.me/' + own), url('\u{1F4E2} Channel', OWNER_CHANNEL), url('\u{1F310} Website', OWNER_SITE)]
+      const I = lib.proto.Message.InteractiveMessage
+      const body = ['\u{1F464} *zyxell*', 'Owner: zyxell', 'Ini Ownernya', '', 'Contact owner di bawah ya kak', 'jika ingin bertanya tentang bot bisa langsung chat saja'].join('\n')
+      const content = { viewOnceMessage: { message: { messageContextInfo: { deviceListMetadata: {}, deviceListMetadataVersion: 2 }, interactiveMessage: I.create({
+        header: I.Header.create({ title: '', hasMediaAttachment: true, ...media }),
+        body: I.Body.create({ text: body }),
+        footer: I.Footer.create({ text: 'ZFinder \u00B7 Preset Finder' }),
+        nativeFlowMessage: I.NativeFlowMessage.create({ buttons, messageParamsJson: '' }),
+      }) } } }
+      const msg = lib.generateWAMessageFromContent(jid, content, { userJid: sock.user?.id })
+      await sock.relayMessage(jid, msg.message, { messageId: msg.key.id, additionalNodes: [{ tag: 'biz', attrs: {}, content: [{ tag: 'interactive', attrs: { type: 'native_flow', v: '1' }, content: [{ tag: 'native_flow', attrs: { v: '9', name: 'mixed' } }] }] }] })
+      return
+    }
+  } catch (e) { log('Kartu owner gagal:', e?.message ?? e) }
   let nl = null
   try { const md = await sock.newsletterMetadata('invite', OWNER_CHANNEL.split('/').pop()); nl = md?.id } catch (e) { log('Data channel gagal:', e?.message ?? e) }
   const ci = nl ? { isForwarded: true, forwardingScore: 1, forwardedNewsletterMessageInfo: { newsletterJid: nl, newsletterName: 'zyxell', serverMessageId: -1 } } : undefined
