@@ -341,6 +341,8 @@ async function connect() {
       if (/^\.(public|self)$/.test(botCmdText(m))) { handleModeCmd(s, m, jid, botCmdText(m) === '.public').catch((e) => log('.Mode gagal:', e?.message ?? e)); continue }
       if (/^\.(profile|stats)$/.test(botCmdText(m))) { handleInfoCmd(s, m, jid, botCmdText(m).slice(1)).catch((e) => log('.Info gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.owner') { handleOwnerCard(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
+      if (exGate(s, m, jid)) continue
+      if (EX_CMDS.test(botCmdText(m))) { handleExtra(s, m, jid).catch((e) => log('.Extra gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -1096,6 +1098,134 @@ async function handleOwnerCard(sock, m, jid) {
   }
   const vcard = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:zyxell', 'ORG:zyxell;', 'TEL;type=CELL;type=VOICE;waid=' + own + ':+' + own, 'X-WA-BIZ-NAME:zyxell', 'X-WA-BIZ-DESCRIPTION:Developer: zyxell', 'END:VCARD'].join('\n')
   await sock.sendMessage(jid, { contacts: { displayName: 'zyxell', contacts: [{ vcard }] } })
+}
+
+const EX_FILE = new URL('./extra.json', import.meta.url)
+let exSt = { maint: false, blocked: [] }
+try { exSt = { ...exSt, ...JSON.parse(zfFs.readFileSync(EX_FILE, 'utf8')) } } catch {}
+const exSave = () => { try { zfFs.writeFileSync(EX_FILE, JSON.stringify(exSt)) } catch (e) { log('Simpan extra gagal:', e?.message ?? e) } }
+const exCard = (title, lines) => ['\u256D\u2500\u300C ' + title + ' \u300D', '\u2502', ...lines.map((l) => (l === '' ? '\u2502' : '\u2502 ' + l)), '\u2502', '\u2570\u2500 ZFINDER \u2014 PRESET FINDER'].join('\n')
+const exSender = (m, jid) => {
+  const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
+  const own = String(WA_PHONE ?? '').replace(/\D/g, '')
+  return m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
+}
+const maintSeen = new Map()
+function exGate(sock, m, jid) {
+  const t = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  if (!t.startsWith('.') && !/tiktok\.com/i.test(t)) return false
+  const s = exSender(m, jid)
+  if (allowedIds().includes(s)) return false
+  if (exSt.blocked.includes(s)) return true
+  if (exSt.maint) {
+    const now = Date.now()
+    if (now - (maintSeen.get(jid) ?? 0) > 60000) {
+      maintSeen.set(jid, now)
+      sock.sendMessage(jid, { text: exCard('\u{1F6E0}\uFE0F MAINTENANCE', ['Bot sedang dalam perbaikan.', 'Silakan coba lagi nanti.']) }).catch(() => undefined)
+    }
+    return true
+  }
+  return false
+}
+const EX_CMDS = /^\.(scan|deepsearch|rescan|checklink|cekurl|shortlink|qr|translate|runtime|quotes|fact|motivasi|help|clearhistory|system|maintenance|block|unblock)(\s|$)/
+const EX_QUOTES = ['Mulai saja dulu, rapikan sambil jalan.', 'Hasil besar datang dari kebiasaan kecil yang diulang.', 'Gagal itu data, bukan vonis.', 'Pelan tidak apa-apa, asal tidak berhenti.', 'Fokus pada langkah berikutnya, bukan seluruh tangga.']
+const EX_FACTS = ['Madu yang disimpan dengan baik hampir tidak pernah basi.', 'Gurita punya tiga jantung.', 'Secara botani, pisang termasuk buah beri.', 'Jantung udang terletak di kepalanya.', 'Sidik lidah manusia unik, seperti sidik jari.']
+const EX_MOTIV = ['Kamu sudah sejauh ini, lanjutkan.', 'Satu preset lagi, satu ide lagi.', 'Capek boleh, menyerah jangan.', 'Hari ini cukup lakukan yang bisa kamu lakukan.', 'Konsisten mengalahkan sempurna.']
+async function handleExtra(sock, m, jid) {
+  const raw = String(m?.message?.conversation ?? m?.message?.extendedTextMessage?.text ?? '').trim()
+  const cmd = raw.split(/\s+/)[0].toLowerCase()
+  const arg = raw.slice(cmd.length).trim()
+  const sender = exSender(m, jid)
+  const isOwn = allowedIds().includes(sender)
+  const say = (t) => sock.sendMessage(jid, { text: t })
+  const react = (t) => sock.sendMessage(jid, { react: { text: t, key: m.key } }).catch(() => undefined)
+  const bad = async (fmt) => { await say('\u26A0\uFE0F Format: ' + fmt); await react('\u274C') }
+  if (['.clearhistory', '.system', '.maintenance', '.block', '.unblock'].includes(cmd) && !isOwn) { await sendDenied(sock, jid); return }
+  if (!isOk(sender)) { await sendDenied(sock, jid); return }
+  const isUrl = /^https?:\/\/\S+$/i.test(arg)
+  const pick = (a) => a[Math.floor(Math.random() * a.length)]
+  const chk = async (u) => {
+    try {
+      let r = await fetch(u, { method: 'HEAD', redirect: 'follow', signal: AbortSignal.timeout(8000) })
+      if (r.status === 405 || r.status === 403) r = await fetch(u, { redirect: 'follow', signal: AbortSignal.timeout(8000) })
+      return r.status
+    } catch { return 0 }
+  }
+  await react('\u{1F550}')
+  try {
+    if (cmd === '.runtime' || cmd === '.system') {
+      const up = Math.floor(process.uptime())
+      const t = Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm ' + (up % 60) + 'd'
+      const lines = ['\u23F1\uFE0F Uptime : ' + t]
+      if (cmd === '.system') lines.push('\u{1F4BE} RAM : ' + Math.round(process.memoryUsage().rss / 1048576) + ' MB', '\u{1F5A5}\uFE0F Node : ' + process.version, '\u{1F513} Mode : ' + (waPublic ? 'Public' : 'Self'), '\u{1F6E0}\uFE0F Maintenance : ' + (exSt.maint ? 'On' : 'Off'), '\u26D4 Diblokir : ' + exSt.blocked.length)
+      await say(exCard(cmd === '.system' ? '\u{1F5A5}\uFE0F SYSTEM' : '\u23F1\uFE0F RUNTIME', lines))
+    } else if (cmd === '.quotes' || cmd === '.fact' || cmd === '.motivasi') {
+      const a = cmd === '.quotes' ? EX_QUOTES : cmd === '.fact' ? EX_FACTS : EX_MOTIV
+      await say(exCard(cmd === '.quotes' ? '\u{1F4AC} KUTIPAN' : cmd === '.fact' ? '\u{1F9E0} FAKTA MENARIK' : '\u{1F525} MOTIVASI', [pick(a)]))
+    } else if (cmd === '.help') {
+      await handleMenuCmd(sock, m, jid)
+    } else if (cmd === '.scan') {
+      if (!isUrl) return bad('.scan <link video>')
+      await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + arg } }, jid)
+    } else if (cmd === '.deepsearch') {
+      if (!isUrl) return bad('.deepsearch <link video>')
+      forceFresh.add(arg); deepSet.add(arg)
+      await handleFindCmd(sock, { ...m, message: { conversation: '.find ' + arg } }, jid)
+    } else if (cmd === '.rescan') {
+      await handleUlang(sock, m, jid)
+    } else if (cmd === '.checklink' || cmd === '.cekurl') {
+      if (!isUrl) return bad(cmd + ' <link>')
+      const st = await chk(arg)
+      const ok = st >= 200 && st < 400
+      await say(exCard(ok ? '\u2705 LINK AKTIF' : '\u26A0\uFE0F LINK BERMASALAH', ['\u{1F517} ' + arg.slice(0, 60), '\u{1F4E1} Status HTTP : ' + (st || 'tidak terhubung'), '\u{1F4CB} Hasil : ' + (ok ? 'Bisa dibuka' : 'Tidak bisa dibuka atau sudah mati')]))
+    } else if (cmd === '.shortlink') {
+      if (!isUrl) return bad('.shortlink <link>')
+      const r = await fetch('https://is.gd/create.php?format=simple&url=' + encodeURIComponent(arg), { signal: AbortSignal.timeout(10000) })
+      const t = (await r.text()).trim()
+      if (!/^https?:\/\//.test(t)) throw new Error(t.slice(0, 80))
+      await say(exCard('\u{1F517} LINK PENDEK', [t]))
+    } else if (cmd === '.qr') {
+      if (!arg) return bad('.qr <teks atau link>')
+      const Q = await import('qrcode')
+      const toBuf = Q.toBuffer || Q.default?.toBuffer
+      const buf = await toBuf(arg.slice(0, 500), { width: 512, margin: 2 })
+      await sock.sendMessage(jid, { image: buf, caption: '\u{1F4F1} QR Code\n' + arg.slice(0, 200) })
+    } else if (cmd === '.translate') {
+      let to = 'id'
+      let txt = arg
+      const mm = arg.match(/^([a-z]{2})\s+([\s\S]+)/i)
+      if (mm) { to = mm[1].toLowerCase(); txt = mm[2] }
+      if (!txt) return bad('.translate [kode bahasa] <teks>')
+      const r = await fetch('https://api.mymemory.translated.net/get?q=' + encodeURIComponent(txt.slice(0, 400)) + '&langpair=Autodetect|' + to, { signal: AbortSignal.timeout(10000) })
+      const j = await r.json()
+      const out = j?.responseData?.translatedText
+      if (!out) throw new Error('terjemahan kosong')
+      await say(exCard('\u{1F310} TERJEMAHAN (' + to + ')', [out]))
+    } else if (cmd === '.clearhistory') {
+      if (arg.toLowerCase() !== 'ya') { await say(exCard('\u26A0\uFE0F HAPUS RIWAYAT', ['Semua riwayat pencarian akan dihapus.', '', 'Ketik .clearhistory ya untuk lanjut.'])); await react('\u26A0\uFE0F'); return }
+      const { error } = await sb.from('wa_history').delete().eq('owner', WA_OWNER)
+      if (error) throw new Error(error.message)
+      await say(exCard('\u{1F5D1}\uFE0F RIWAYAT DIHAPUS', ['Riwayat pencarian berhasil dihapus.']))
+    } else if (cmd === '.maintenance') {
+      if (!/^(on|off)$/i.test(arg)) return bad('.maintenance on|off')
+      exSt.maint = arg.toLowerCase() === 'on'
+      exSave()
+      await say(exCard('\u{1F6E0}\uFE0F MAINTENANCE', ['Mode : ' + (exSt.maint ? 'On (hanya owner dilayani)' : 'Off')]))
+    } else if (cmd === '.block' || cmd === '.unblock') {
+      const num = arg.replace(/\D/g, '')
+      if (num.length < 8) return bad(cmd + ' <nomor, contoh 62812xxxx>')
+      if (cmd === '.block' && allowedIds().includes(num)) { await say('\u26A0\uFE0F Owner tidak bisa diblokir.'); await react('\u274C'); return }
+      exSt.blocked = exSt.blocked.filter((x) => x !== num)
+      if (cmd === '.block') exSt.blocked.push(num)
+      exSave()
+      await say(exCard(cmd === '.block' ? '\u26D4 DIBLOKIR' : '\u2705 BLOKIR DIBUKA', ['Nomor : ' + num]))
+    }
+    await react('\u2705')
+  } catch (e) {
+    log(cmd + ' gagal:', e?.message ?? e)
+    await say(exCard('\u26A0\uFE0F ' + cmd.toUpperCase() + ' \u2014 GAGAL', ['Perintah tidak dapat diproses.', '\u{1F50E} Alasan : ' + String(e?.message ?? e).slice(0, 60)])).catch(() => undefined)
+    await react('\u274C')
+  }
 }
 
 const autoSeen = new Map()

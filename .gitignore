@@ -15,3 +15,4 @@ wa-worker/debug*.mjs
 tsconfig.tsbuildinfo
 wa-worker/owners.json
 wa-worker/mode.json
+wa-worker/extra.json
