@@ -1072,8 +1072,13 @@ async function handleOwnerCard(sock, m, jid) {
     'Website: ' + OWNER_SITE,
   ].join('\n')
   const contextInfo = avatar ? { externalAdReply: { title: 'zyxell', body: 'Owner: zyxell', thumbnail: avatar, mediaType: 1, sourceUrl: 'https://wa.me/' + own } } : undefined
-  if (banner) await sock.sendMessage(jid, { image: banner, caption, contextInfo })
-  else await sock.sendMessage(jid, { text: caption, contextInfo })
+  let nl = null
+  try { const md = await sock.newsletterMetadata('invite', OWNER_CHANNEL.split('/').pop()); nl = md?.id } catch (e) { log('Data channel gagal:', e?.message ?? e) }
+  const ci = nl ? { isForwarded: true, forwardingScore: 1, forwardedNewsletterMessageInfo: { newsletterJid: nl, newsletterName: 'zyxell', serverMessageId: -1 } } : undefined
+  try { await sock.sendMessage(jid, banner ? { image: banner, caption, contextInfo: ci } : { text: caption, contextInfo: ci }) } catch (e) {
+    log('Kirim banner gagal:', e?.message ?? e)
+    await sock.sendMessage(jid, banner ? { image: banner, caption } : { text: caption })
+  }
   const vcard = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:zyxell', 'ORG:Developer: zyxell;', 'TEL;type=CELL;type=VOICE;waid=' + own + ':+' + own, 'END:VCARD'].join('\n')
   await sock.sendMessage(jid, { contacts: { displayName: 'zyxell', contacts: [{ vcard }] } })
 }
