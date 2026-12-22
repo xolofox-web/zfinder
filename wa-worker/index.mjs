@@ -374,6 +374,14 @@ function botCmdText(m) {
 }
 
 async function handleBotCommand(sock, m, jid, channelMap) {
+  const mg = m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }
+  if (exGate(sock, mg, jid)) return
+  if (!allowedIds().includes(exSender(m, jid))) {
+    const up = Math.floor(process.uptime())
+    const teks = ['*\u{1F916} ZFINDER BOT AKTIF*', '', '\u{1F7E2} Status: Online', '\u23F1\uFE0F Uptime: ' + Math.floor(up / 3600) + 'j ' + Math.floor((up % 3600) / 60) + 'm', '', 'Bot berjalan normal.'].join('\n')
+    await sock.sendMessage(jid, { text: teks }).catch(() => undefined)
+    return
+  }
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const ALLOWED = allowedIds()
@@ -461,15 +469,12 @@ async function handleBotCommand(sock, m, jid, channelMap) {
 
 // ---- Perintah .ping (hanya nomor yang diizinkan): cek bot masih hidup ----
 async function handlePing(sock, m, jid) {
+  const mg = m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }
+  if (exGate(sock, mg, jid)) return
   const own = String(WA_PHONE ?? '').replace(/\D/g, '')
   const numOf = (x) => String(x ?? '').split('@')[0].split(':')[0]
   const ALLOWED = allowedIds()
   const sender = m?.key?.fromMe ? own : numOf(m?.key?.participantAlt || m?.key?.remoteJidAlt || m?.key?.participant || jid)
-  if (!ALLOWED.includes(sender)) {
-    log('.Ping diabaikan, pengirim bukan pemilik:', jid)
-    await sendDenied(sock, jid)
-    return
-  }
   try {
     const t0 = Date.now()
     await sock.sendMessage(jid, { react: { text: '🕑', key: m.key } })
