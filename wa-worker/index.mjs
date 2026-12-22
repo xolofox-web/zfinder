@@ -341,8 +341,8 @@ async function connect() {
       if (/^\.(public|self)$/.test(botCmdText(m))) { handleModeCmd(s, m, jid, botCmdText(m) === '.public').catch((e) => log('.Mode gagal:', e?.message ?? e)); continue }
       if (/^\.(profile|stats)$/.test(botCmdText(m))) { handleInfoCmd(s, m, jid, botCmdText(m).slice(1)).catch((e) => log('.Info gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.owner') { handleOwnerCard(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
-      if (exGate(s, m, jid)) continue
-      if (EX_CMDS.test(botCmdText(m))) { handleExtra(s, m, jid).catch((e) => log('.Extra gagal:', e?.message ?? e)); continue }
+      if (exGate(s, (m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }), jid)) continue
+      if (EX_CMDS.test(botCmdText(m))) { handleExtra(s, (m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }), jid).catch((e) => log('.Extra gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
       if (/^\.(history|fav|favs|delfav|report)(\s|$)/.test(botCmdText(m))) { handleListCmd(s, m, jid).catch((e) => log('.List gagal:', e?.message ?? e)); continue }
@@ -1658,6 +1658,15 @@ async function sendMenuCard(sock, jid, name, own, bodyText) {
       { title: 'Sistem', rows: [row('.bot', 'Info bot'), row('.ping', 'Cek kecepatan respons'), row('.menu', 'Tampilkan menu ini')] },
       { title: 'Owner', rows: [row('.addowner <nomor>', 'Tambah owner'), row('.delowner <nomor>', 'Hapus owner')] },
     ]
+    const tambah = (judul, daftar) => {
+      let sec = sections.find((x) => x.title === judul)
+      if (!sec) { sec = { title: judul, rows: [] }; sections.splice(sections.length - 1, 0, sec) }
+      for (const [t, d] of daftar) sec.rows.push(row(t, d))
+    }
+    tambah('Pencarian', [['.scan <link>', 'Pindai preset dari link video'], ['.deepsearch <link>', 'Pencarian lebih dalam'], ['.rescan', 'Ulangi pencarian terakhir'], ['.checklink <link>', 'Cek link masih aktif']])
+    tambah('Utilitas', [['.cekurl <link>', 'Cek status URL'], ['.shortlink <link>', 'Perpendek link'], ['.qr <teks>', 'Buat QR code'], ['.translate <teks>', 'Terjemahkan teks'], ['.runtime', 'Lama bot aktif'], ['.help', 'Bantuan']])
+    tambah('Hiburan', [['.quotes', 'Kutipan acak'], ['.fact', 'Fakta acak'], ['.motivasi', 'Kata penyemangat']])
+    tambah('Owner', [['.clearhistory', 'Hapus riwayat pencarian'], ['.system', 'Info sistem'], ['.maintenance on/off', 'Mode perbaikan'], ['.block <nomor>', 'Blokir nomor'], ['.unblock <nomor>', 'Buka blokir']])
     const btn = (n, o) => ({ name: n, buttonParamsJson: JSON.stringify(o) })
     const buttons = [btn('single_select', { title: '📋 Pilih Menu', sections })]
     buttons.push(btn('quick_reply', { display_text: '\u{1F464} Owner', id: '.owner' }))
