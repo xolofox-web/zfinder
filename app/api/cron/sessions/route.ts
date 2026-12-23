@@ -4,6 +4,7 @@
 // belum selesai), dan membersihkan data kedaluwarsa. Membutuhkan Supabase (PERSISTENT)
 // agar data terbaca lintas instance. Panggil tiap 5 menit (mis. lewat cron-job.org).
 import { NextResponse } from 'next/server'
+import { errorMessage, redactText } from '@/lib/error-redact'
 import { sendMessage } from '@/lib/telegram'
 import * as store from '@/lib/bot-store'
 import { notifyAdmin, runBroadcast, summaryText } from '@/lib/broadcast'
@@ -21,6 +22,22 @@ const START_INLINE = {
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 export async function GET(req: Request) {
+  try {
+    return await handleSessions(req)
+  } catch (e) {
+    await store.logBotError({
+      source: 'cron_sessions',
+      functionName: 'GET /api/cron/sessions',
+      error: e,
+      route: '/api/cron/sessions',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+    return NextResponse.json({ ok: false, error: 'Cron gagal. Coba lagi.' }, { status: 500 })
+  }
+}
+
+async function handleSessions(req: Request) {
   // Vercel Cron mengirim "Authorization: Bearer <CRON_SECRET>". Untuk cron eksternal
   // (mis. cron-job.org) bisa juga lewat ?secret=<CRON_SECRET>.
   const secret = process.env.CRON_SECRET
@@ -77,11 +94,29 @@ export async function GET(req: Request) {
       if (r) await notifyAdmin(b.createdBy, summaryText(r, true))
     }
   } catch (e) {
-    console.error('[cron] broadcast gagal:', e)
+    await store.logBotError({
+      source: 'cron_sessions',
+      functionName: 'runBroadcast',
+      error: e,
+      route: '/api/cron/sessions',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+    console.error('[cron] broadcast gagal:', redactText(errorMessage(e), 1000))
   }
 
   // Bersihkan cache kedaluwarsa, counter lama, dan catatan broadcast lama (tidak fatal kalau gagal).
-  await store.cleanup().catch((e) => console.error('[cron] cleanup gagal:', e))
+  await store.cleanup().catch((e) => {
+    console.error('[cron] cleanup gagal:', redactText(errorMessage(e), 1000))
+    void store.logBotError({
+      source: 'cron_sessions',
+      functionName: 'cleanup',
+      error: e,
+      route: '/api/cron/sessions',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+  })
 
   return NextResponse.json({ ok: true, expired: ids.length, sent, failed, broadcasts })
 }

@@ -2,6 +2,7 @@
 import { NextResponse } from 'next/server'
 import { findPresets, searchVideos, type BotPreset, type FindResult, type SearchItem } from '@/lib/zfinder-api'
 import * as store from '@/lib/bot-store'
+import { errorMessage, redactText } from '@/lib/error-redact'
 import { makeQrPng } from '@/lib/qr'
 import { guardVideoUrl } from '@/lib/link-guard'
 import { DONATE_TEXT, donateKeyboard, withDonate } from '@/lib/donate'
@@ -199,8 +200,16 @@ function userFacingError(e: unknown, chatId: number): string {
     : msg
 }
 
-async function handleError(chatId: number, e: unknown) {
-  console.error('[webhook]', e)
+async function handleError(chatId: number, e: unknown, requestId?: string | null) {
+  console.error('[webhook]', redactText(errorMessage(e), 1000))
+  await store.logBotError({
+    source: 'telegram_webhook',
+    functionName: 'handleError',
+    error: e,
+    route: '/api/telegram/webhook',
+    httpStatus: 500,
+    requestId: requestId ?? null,
+  }).catch(() => undefined)
   await store.incr('error').catch(() => undefined)
   await sendMessage(chatId, `❌ ${escapeHtml(userFacingError(e, chatId))}`).catch(() => undefined)
 }
@@ -287,6 +296,7 @@ export async function POST(req: Request) {
   if (!process.env.TELEGRAM_WEBHOOK_SECRET || secret !== process.env.TELEGRAM_WEBHOOK_SECRET) {
     return new NextResponse('Unauthorized', { status: 401 })
   }
+  const requestId = req.headers.get('x-vercel-id') ?? req.headers.get('x-request-id') ?? null
 
   let update: TgUpdate
   try {
@@ -323,7 +333,7 @@ export async function POST(req: Request) {
         ])
         if (ok) toast = (await handleCallback(base, cbChatId, cb.data, cbMessageId, cbReported, cbSession)) || undefined
       } catch (e) {
-        await handleError(cbChatId, e)
+        await handleError(cbChatId, e, requestId)
       }
     }
     if (deferAck) {
@@ -353,7 +363,7 @@ export async function POST(req: Request) {
       try {
         await previewBroadcast(chatId, text, photoId)
       } catch (e) {
-        await handleError(chatId, e)
+        await handleError(chatId, e, requestId)
       }
     }
     return NextResponse.json({ ok: true })
@@ -382,7 +392,7 @@ export async function POST(req: Request) {
       await handleMessage(base, chatId, text, isPrivate, msg.reply_to_message?.text, msgSession, isNewUser)
     }
   } catch (e) {
-    await handleError(chatId, e)
+    await handleError(chatId, e, requestId)
   }
 
   return NextResponse.json({ ok: true })
@@ -1113,7 +1123,13 @@ async function runFind(base: string, chatId: number, videoUrl: string, cached: F
       hadDead: all.length > 0,
       video: videoInfoFromApi(video as unknown as Record<string, unknown>, videoUrl),
     }).catch(async (e) => {
-      console.error('[webhook] penelusuran gagal', e)
+      await store.logBotError({
+        source: 'telegram_webhook',
+        functionName: 'handleFind.traceFallback',
+        error: e,
+        route: '/api/telegram/webhook',
+      }).catch(() => undefined)
+      console.error('[webhook] penelusuran gagal', redactText(errorMessage(e), 1000))
       await sendMessage(chatId, all.length > 0 ? '⚠️ Penelusuran profil kreator gagal dijalankan.' : TRACE_NOT_FOUND).catch(
         () => undefined
       )
@@ -1249,7 +1265,13 @@ async function traceCreator(chatId: number, author?: string, opts: TraceOpts = {
       opts.video
     )
   } catch (e) {
-    console.error('[webhook] penelusuran error', e)
+    await store.logBotError({
+      source: 'telegram_webhook',
+      functionName: 'traceCreator',
+      error: e,
+      route: '/api/telegram/webhook',
+    }).catch(() => undefined)
+    console.error('[webhook] penelusuran error', redactText(errorMessage(e), 1000))
   } finally {
     await store.unlock(key).catch(() => undefined)
   }
@@ -1740,7 +1762,15 @@ async function runSearch(base: string, chatId: number, query: string, cached: Se
   const view = renderSearchPage(query, items, 0, sid)
   const term = query.trim().toLowerCase().slice(0, 60)
   await Promise.all([
-    store.saveSearch(chatId, query, items, sid).catch((e) => console.error('[webhook] gagal simpan hasil', e)),
+    store.saveSearch(chatId, query, items, sid).catch(async (e) => {
+      await store.logBotError({
+        source: 'telegram_webhook',
+        functionName: 'saveSearch',
+        error: e,
+        route: '/api/telegram/webhook',
+      }).catch(() => undefined)
+      console.error('[webhook] gagal simpan hasil', redactText(errorMessage(e), 1000))
+    }),
     sendMessage(chatId, view.text, { reply_markup: view.markup }),
     term.length >= 2 ? store.trackTrend('q', term, term).catch(() => undefined) : undefined,
     ...side,

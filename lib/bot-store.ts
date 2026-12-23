@@ -10,6 +10,7 @@
 
 import { createHash } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
+import { errorMessage, redactText } from './error-redact'
 import type { FindResult, SearchItem } from '@/lib/zfinder-api'
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '')
@@ -179,6 +180,58 @@ export async function recentUsers(n: number): Promise<{ id: number; last: number
 export async function incr(name: string) {
   const { error } = await db().rpc('bot_incr', { p_day: dayKey(), p_name: name })
   fail(error, 'incr')
+}
+
+export type BotErrorSource =
+  | 'telegram_webhook'
+  | 'api_find'
+  | 'api_search'
+  | 'api_preset'
+  | 'api_trace'
+  | 'api_media'
+  | 'api_video_proxy'
+  | 'cron_sessions'
+  | 'cron_check_favorites'
+  | 'telegram_setup'
+
+/**
+ * Simpan error ke public.bot_errors. Pesan sudah di-redact dan dipotong.
+ * Fungsi ini tidak throw: kegagalan logging tidak boleh menggagalkan respons.
+ * Route wajib mengirim path saja (tanpa query string) untuk field `route`.
+ */
+export async function logBotError(input: {
+  source: BotErrorSource
+  functionName: string
+  error: unknown
+  route?: string | null
+  httpStatus?: number | null
+  requestId?: string | null
+  environment?: string | null
+}): Promise<void> {
+  if (!PERSISTENT) return
+
+  try {
+    const message = redactText(errorMessage(input.error), 1000)
+    if (!message) return
+
+    const routePath = input.route ? input.route.split('?')[0].slice(0, 200) : null
+    const { error } = await db().from('bot_errors').insert({
+      environment: input.environment ?? process.env.VERCEL_ENV ?? 'local',
+      source: input.source,
+      function_name: input.functionName.slice(0, 120),
+      route: routePath,
+      error_name: input.error instanceof Error ? input.error.name.slice(0, 80) : null,
+      message,
+      http_status: input.httpStatus ?? null,
+      request_id: input.requestId ? input.requestId.slice(0, 200) : null,
+    })
+
+    if (error) {
+      console.error('[bot-error-log] gagal menyimpan:', redactText(error.message, 300))
+    }
+  } catch (e) {
+    console.error('[bot-error-log] gagal menyimpan:', redactText(errorMessage(e), 300))
+  }
 }
 
 export async function getStats() {

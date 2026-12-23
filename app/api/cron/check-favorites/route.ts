@@ -41,7 +41,15 @@ export async function GET(req: Request) {
   try {
     byUrl = await store.allFavoriteUrls()
   } catch (e) {
-    return NextResponse.json({ ok: false, error: e instanceof Error ? e.message : 'gagal baca Favorit' }, { status: 500 })
+    await store.logBotError({
+      source: 'cron_check_favorites',
+      functionName: 'GET /api/cron/check-favorites',
+      error: e,
+      route: '/api/cron/check-favorites',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+    return NextResponse.json({ ok: false, error: 'Gagal memeriksa favorit. Coba lagi.' }, { status: 500 })
   }
   const urls = [...byUrl.keys()]
 

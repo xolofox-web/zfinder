@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logBotError } from '@/lib/bot-store'
 
 export async function GET(req: Request) {
   const { searchParams } = new URL(req.url)
@@ -23,6 +24,14 @@ export async function GET(req: Request) {
     return NextResponse.json({ ok: true, items: json.items || [] })
     
   } catch (error: any) {
-    return NextResponse.json({ ok: false, error: error.message }, { status: 500 })
+    await logBotError({
+      source: 'api_search',
+      functionName: 'GET /api/search',
+      error,
+      route: '/api/search',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+    return NextResponse.json({ ok: false, error: 'Pencarian gagal. Coba lagi.' }, { status: 500 })
   }
 }

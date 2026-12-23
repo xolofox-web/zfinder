@@ -1,5 +1,6 @@
 // app/api/telegram/setup/route.ts
 import { NextResponse } from 'next/server'
+import { logBotError } from '@/lib/bot-store'
 import { setWebhook, getWebhookInfo } from '@/lib/telegram'
 
 export const runtime = 'nodejs'
@@ -21,8 +22,16 @@ export async function GET(req: Request) {
     const info = await getWebhookInfo()
     return NextResponse.json({ ok: true, info })
   } catch (e) {
+    await logBotError({
+      source: 'telegram_setup',
+      functionName: 'GET /api/telegram/setup',
+      error: e,
+      route: '/api/telegram/setup',
+      httpStatus: 502,
+      requestId: req.headers.get('x-vercel-id'),
+    })
     return NextResponse.json(
-      { ok: false, error: e instanceof Error ? e.message : 'Error' },
+      { ok: false, error: 'Gagal membaca status webhook. Coba lagi.' },
       { status: 502 }
     )
   }
@@ -58,8 +67,16 @@ export async function POST(req: Request) {
     const result = await setWebhook(url, process.env.TELEGRAM_WEBHOOK_SECRET)
     return NextResponse.json({ ok: true, url, result })
   } catch (e) {
+    await logBotError({
+      source: 'telegram_setup',
+      functionName: 'POST /api/telegram/setup',
+      error: e,
+      route: '/api/telegram/setup',
+      httpStatus: 502,
+      requestId: req.headers.get('x-vercel-id'),
+    })
     return NextResponse.json(
-      { ok: false, error: e instanceof Error ? e.message : 'Error' },
+      { ok: false, error: 'Gagal mengatur webhook. Coba lagi.' },
       { status: 502 }
     )
   }

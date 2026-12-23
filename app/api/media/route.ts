@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logBotError } from '@/lib/bot-store'
 import { AM_BASE_URL } from '@/lib/am-client'
 
 export const runtime = 'nodejs'
@@ -37,8 +38,16 @@ export async function GET(req: Request) {
       },
     })
   } catch (e) {
+    await logBotError({
+      source: 'api_media',
+      functionName: 'GET /api/media',
+      error: e,
+      route: '/api/media',
+      httpStatus: 502,
+      requestId: req.headers.get('x-vercel-id'),
+    })
     return NextResponse.json(
-      { error: e instanceof Error ? e.message : 'Proxy error' },
+      { error: 'Proxy tidak dapat dijangkau. Coba lagi.' },
       { status: 502 }
     )
   }

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logBotError } from '@/lib/bot-store'
 
 // Minta waktu eksekusi lebih panjang ke Vercel (butuh plan yang mendukung custom duration;
 // kalau plan-nya nggak support, baris ini diabaikan dan tetap pakai default platform).
@@ -267,6 +268,14 @@ export async function GET(req: Request) {
       },
     })
   } catch (error: any) {
-    return NextResponse.json({ ok: false, error: error.message || 'Terjadi kesalahan tak terduga.' }, { status: 500 })
+    await logBotError({
+      source: 'api_find',
+      functionName: 'GET /api/find',
+      error,
+      route: '/api/find',
+      httpStatus: 500,
+      requestId: req.headers.get('x-vercel-id'),
+    })
+    return NextResponse.json({ ok: false, error: 'Pencarian gagal. Coba lagi.' }, { status: 500 })
   }
 }

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server'
+import { logBotError } from '@/lib/bot-store'
 import { fetchPresetXml, AM_BASE_URL } from '@/lib/am-client'
 import { parsePresetXml } from '@/lib/parse-xml'
 
@@ -27,8 +28,16 @@ export async function GET(req: Request) {
       xmlPreview: xml.slice(0, 400) + (xml.length > 400 ? '…' : ''),
     })
   } catch (e) {
+    await logBotError({
+      source: 'api_preset',
+      functionName: 'GET /api/preset',
+      error: e,
+      route: '/api/preset',
+      httpStatus: 502,
+      requestId: req.headers.get('x-vercel-id'),
+    })
     return NextResponse.json(
-      { ok: false, error: e instanceof Error ? e.message : 'Gagal ambil preset' },
+      { ok: false, error: 'Gagal mengambil preset. Coba lagi.' },
       { status: 502 }
     )
   }
