@@ -38,12 +38,14 @@ function parse(text) {
 
 const bersih = (t) => String(t ?? '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()
 
-const list = (title, items) => !items.length ? `${title}\n\nTidak ada hasil.` : `${title}\n\n` + items.map((it, i) =>
-  [`*${i + 1}. ${bersih(it.title)}*`,
-    `*ID:* ${it.id}`,
+const tebal = (t) => `*${t}*`
+
+const list = (title, items) => !items.length ? `${tebal(bersih(title))}\n\n${tebal('Tidak ada hasil.')}` : `${tebal(bersih(title))}\n\n` + items.map((it, i) =>
+  [`${i + 1}. ${bersih(it.title)}`,
+    `ID: ${it.id}`,
     [it.ratio, it.slots != null ? `${it.slots} slot` : null, it.tier].filter(Boolean).join(' • '),
-    it.page_url].filter(Boolean).join('\n')).join('\n\n━━━━━━━━━━━━\n\n') +
-  '\n\n_Detail: .tv detail <ID>_\n_Sumber: templateviral.web.id_'
+    it.page_url].filter(Boolean).map(tebal).join('\n')).join('\n\n━━━━━━━━━━━━\n\n') +
+  `\n\n${tebal('Detail: .tv detail <ID>')}\n${tebal('website: zyxell.my.id')}`
 
 export function isTvCmd(text) {
   return /^\.tv(\s|$)/i.test(String(text ?? '').trim())
