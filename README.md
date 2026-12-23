@@ -82,6 +82,7 @@ Isi di **Vercel > Settings > Environment Variables** (atau di `.env.local` untuk
 | Variabel | Keterangan |
 | --- | --- |
 | `TELEGRAM_BOT_TOKEN` | Token bot dari @BotFather |
+| `OWNER_CHAT_ID` | Chat ID Telegram owner untuk notifikasi error (production) |
 | `TELEGRAM_WEBHOOK_SECRET` | String acak buatan sendiri, dipakai memverifikasi webhook |
 | `TELEGRAM_ADMIN_IDS` | ID Telegram admin, dipisah koma (cek lewat `/myid`) |
 | `NEXT_PUBLIC_APP_URL` | URL aplikasi, contoh `https://zfinder.domainkamu.com` |

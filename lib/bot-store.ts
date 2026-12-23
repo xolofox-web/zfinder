@@ -11,6 +11,7 @@
 import { createHash } from 'node:crypto'
 import { createClient, type SupabaseClient } from '@supabase/supabase-js'
 import { errorMessage, redactText } from './error-redact'
+import { notifyOwner } from './error-notify'
 import type { FindResult, SearchItem } from '@/lib/zfinder-api'
 
 const SUPABASE_URL = (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').replace(/\/$/, '')
@@ -210,10 +211,16 @@ export async function logBotError(input: {
 }): Promise<void> {
   if (!PERSISTENT) return
 
-  try {
-    const message = redactText(errorMessage(input.error), 1000)
-    if (!message) return
+  const message = redactText(errorMessage(input.error), 1000)
+  if (!message) return
 
+  const notification = notifyOwner({
+    source: input.source,
+    functionName: input.functionName,
+    message,
+  }).catch(() => undefined)
+
+  try {
     const routePath = input.route ? input.route.split('?')[0].slice(0, 200) : null
     const { error } = await db().from('bot_errors').insert({
       environment: input.environment ?? process.env.VERCEL_ENV ?? 'local',
@@ -231,6 +238,8 @@ export async function logBotError(input: {
     }
   } catch (e) {
     console.error('[bot-error-log] gagal menyimpan:', redactText(errorMessage(e), 300))
+  } finally {
+    await notification
   }
 }
 
