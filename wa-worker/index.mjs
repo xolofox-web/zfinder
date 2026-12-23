@@ -13,6 +13,7 @@ import * as baileys from '@whiskeysockets/baileys'
 import { createClient } from '@supabase/supabase-js'
 import pino from 'pino'
 import fs from 'node:fs'
+import { handleTv, isTvCmd } from './tv-cmd.mjs'
 
 // ---------- kunci: hanya satu worker per folder ----------
 // Dua worker memakai nomor yang sama akan saling menendang (kode 440) tanpa henti.
@@ -342,6 +343,7 @@ async function connect() {
       if (/^\.(profile|stats)$/.test(botCmdText(m))) { handleInfoCmd(s, m, jid, botCmdText(m).slice(1)).catch((e) => log('.Info gagal:', e?.message ?? e)); continue }
       if (botCmdText(m) === '.owner') { handleOwnerCard(s, m, jid).catch((e) => log('.Owner gagal:', e?.message ?? e)); continue }
       if (exGate(s, (m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }), jid)) continue
+      if (isTvCmd(botCmdText(m))) { handleTv(s, m, jid, botCmdText(m), log).catch((e) => log('.Tv gagal:', e?.message ?? e)); continue }
       if (EX_CMDS.test(botCmdText(m))) { handleExtra(s, (m.message?.conversation || m.message?.extendedTextMessage ? m : { ...m, message: { conversation: botCmdText(m) } }), jid).catch((e) => log('.Extra gagal:', e?.message ?? e)); continue }
       if (autoFind(s, m, jid)) continue
       if (/^\.(find|cari)(\s|$)/.test(botCmdText(m))) { handleFindCmd(s, m, jid).catch((e) => log('.Find gagal:', e?.message ?? e)); continue }
@@ -1658,7 +1660,7 @@ async function sendMenuCard(sock, jid, name, own, bodyText) {
     if (typeof lib.generateWAMessageFromContent !== 'function') throw new Error('generateWAMessageFromContent tidak tersedia')
     const row = (title, description) => ({ title, description, id: title.split(' ')[0] })
     const sections = [
-      { title: 'Pencarian', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari preset lewat kata kunci'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
+      { title: 'Pencarian', rows: [row('.find <link>', 'Cari preset dari link video'), row('.cari <kata kunci>', 'Cari preset lewat kata kunci'), row('.tv', 'Template TemplateViral'), row('.pilih <nomor>', 'Pilih hasil pencarian')] },
       { title: 'Koleksi', rows: [row('.history', 'Riwayat pencarian terakhir'), row('.fav <nomor>', 'Simpan ke favorit'), row('.favs', 'Lihat daftar favorit'), row('.delfav <nomor>', 'Hapus dari favorit'), row('.report <nomor>', 'Laporkan preset mati')] },
       { title: 'Sistem', rows: [row('.bot', 'Info bot'), row('.ping', 'Cek kecepatan respons'), row('.menu', 'Tampilkan menu ini')] },
       { title: 'Owner', rows: [row('.addowner <nomor>', 'Tambah owner'), row('.delowner <nomor>', 'Hapus owner')] },
@@ -1727,7 +1729,7 @@ async function handleMenuCmd(sock, m, jid) {
       'Aku asisten *ZFinder.* Temukan preset Alight Motion dari berbagai platform, simpan preset favorit, lihat riwayat pencarian, dan pantau sistem langsung dari WhatsApp.',
       '',
       ...box('\u25C8 INFO BOT', ['Nama : Zfinder', `Uptime : ${upTxt}`, 'Owner : zyxell']),
-      ...box('\u{1F50E} PENCARIAN PRESET', ['.find', '.cari', '.pilih', '.scan', '.deepsearch', '.rescan', '.checklink']),
+      ...box('\u{1F50E} PENCARIAN PRESET', ['.find', '.cari', '.pilih', '.tv', '.tv <kata>', '.scan', '.deepsearch', '.rescan', '.checklink']),
       ...box('\u2B50 KOLEKSI PRESET', ['.history', '.fav', '.favs', '.delfav', '.report']),
       ...box('\u{1F9F0} UTILITAS', ['.cekurl', '.shortlink', '.qr', '.translate', '.runtime', '.help']),
       ...box('\u{1F3B2} HIBURAN', ['.quotes', '.fact', '.motivasi']),
