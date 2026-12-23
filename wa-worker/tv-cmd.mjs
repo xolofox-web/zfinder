@@ -36,10 +36,14 @@ function parse(text) {
   return { pos, opts }
 }
 
+const bersih = (t) => String(t ?? '').replace(/[*_~`]/g, '').replace(/\s+/g, ' ').trim()
+
 const list = (title, items) => !items.length ? `${title}\n\nTidak ada hasil.` : `${title}\n\n` + items.map((it, i) =>
-  [`${i + 1}. ${it.title}  [ID ${it.id}]`,
-    [it.ratio, it.slots != null ? `${it.slots} slot` : null, it.tier].filter(Boolean).join(' | '),
-    it.page_url].filter(Boolean).join('\n')).join('\n\n') + '\n\nSumber: templateviral.web.id'
+  [`*${i + 1}. ${bersih(it.title)}*`,
+    `*ID:* ${it.id}`,
+    [it.ratio, it.slots != null ? `${it.slots} slot` : null, it.tier].filter(Boolean).join(' • '),
+    it.page_url].filter(Boolean).join('\n')).join('\n\n━━━━━━━━━━━━\n\n') +
+  '\n\n_Detail: .tv detail <ID>_\n_Sumber: templateviral.web.id_'
 
 export function isTvCmd(text) {
   return /^\.tv(\s|$)/i.test(String(text ?? '').trim())
