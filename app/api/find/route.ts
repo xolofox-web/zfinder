@@ -279,15 +279,34 @@ export async function GET(req: Request) {
       requestId: req.headers.get('x-vercel-id'),
     })
     // Cadangan: info kreator dari oEmbed resmi TikTok, preset dicari lewat penelusuran kreator.
-    const vi = await fetchTikTokOembed(resolvedUrl).catch(() => null)
-    if (vi?.author) {
+    // Video dan statistik dari TikWM (sudah dipakai juga di lib/trace.ts).
+    const tw: any = await fetchWithTimeout(`https://www.tikwm.com/api/?url=${encodeURIComponent(resolvedUrl)}&hd=1`, 8000)
+      .then((r) => r.json())
+      .then((j) => (j?.code === 0 ? j.data : null))
+      .catch(() => null)
+    const vi = tw?.author?.unique_id ? null : await fetchTikTokOembed(resolvedUrl).catch(() => null)
+    const author = tw?.author?.unique_id || vi?.author
+    if (author) {
+      const abs = (u: unknown) => (typeof u === 'string' && u ? new URL(u, 'https://www.tikwm.com').toString() : null)
+      const stats = { views: tw?.play_count, likes: tw?.digg_count, comments: tw?.comment_count }
+      const musicUrl = abs(tw?.music_info?.play || tw?.music)
+      const music = { title: tw?.music_info?.title, author: tw?.music_info?.author, cover: abs(tw?.music_info?.cover), url: musicUrl, play_url: musicUrl }
+      const play = abs(tw?.play)
       return NextResponse.json({
         ok: true,
         fallback: true,
-        video: { author: vi.author, title: vi.caption, cover: vi.coverUrl ?? null, stats: {}, music: {} },
-        author: vi.author,
-        stats: {},
-        music: {},
+        video: {
+          play,
+          hdplay: abs(tw?.hdplay) ?? play,
+          cover: abs(tw?.cover) ?? vi?.coverUrl ?? null,
+          title: tw?.title || vi?.caption,
+          author,
+          stats,
+          music,
+        },
+        author,
+        stats,
+        music,
         presets: [],
         presetSource: 'none',
       })
