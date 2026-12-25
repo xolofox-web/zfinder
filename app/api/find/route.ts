@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { logBotError } from '@/lib/bot-store'
+import { fetchTikTokOembed } from '@/lib/trace'
 
 // Minta waktu eksekusi lebih panjang ke Vercel (butuh plan yang mendukung custom duration;
 // kalau plan-nya nggak support, baris ini diabaikan dan tetap pakai default platform).
@@ -162,8 +163,9 @@ export async function GET(req: Request) {
 
   const targetUrl = rawUrl.trim()
 
+  let resolvedUrl = targetUrl
   try {
-    const resolvedUrl = await resolveShortLink(targetUrl)
+    resolvedUrl = await resolveShortLink(targetUrl)
 
     // Satu kali panggilan dengan timeout yang dibatasi (bukan retry berlapis) —
     // total worst-case (resolve short link + call ini) tetap jauh di bawah maxDuration di atas.
@@ -276,6 +278,20 @@ export async function GET(req: Request) {
       httpStatus: 500,
       requestId: req.headers.get('x-vercel-id'),
     })
+    // Cadangan: info kreator dari oEmbed resmi TikTok, preset dicari lewat penelusuran kreator.
+    const vi = await fetchTikTokOembed(resolvedUrl).catch(() => null)
+    if (vi?.author) {
+      return NextResponse.json({
+        ok: true,
+        fallback: true,
+        video: { author: vi.author, title: vi.caption, cover: vi.coverUrl ?? null, stats: {}, music: {} },
+        author: vi.author,
+        stats: {},
+        music: {},
+        presets: [],
+        presetSource: 'none',
+      })
+    }
     return NextResponse.json({ ok: false, error: 'Pencarian gagal. Coba lagi.' }, { status: 500 })
   }
 }

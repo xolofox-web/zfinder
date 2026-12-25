@@ -1936,7 +1936,14 @@ export async function traceCreatorSource(
 
 // Cadangan kalau API pencari video gagal: ambil nama kreator + deskripsi video dari oEmbed publik TikTok.
 export async function fetchTikTokOembed(url: string): Promise<VideoInfo | null> {
-  const pg = await fetchPage(`https://www.tiktok.com/oembed?url=${encodeURIComponent(url)}`, isTikTok, {
+  // Link pendek (vt/vm) diubah dulu ke link video asli sebelum ditanyakan ke oEmbed.
+  let full = url
+  if (/^https:\/\/(vt|vm)\.tiktok\.com\/|^https:\/\/(www\.)?tiktok\.com\/t\//i.test(url)) {
+    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(3000) }).catch(() => null)
+    const loc = r?.headers.get('location')
+    if (loc && /^https:\/\/([a-z]+\.)?tiktok\.com\//i.test(loc)) full = loc
+  }
+  const pg = await fetchPage(`https://www.tiktok.com/oembed?url=${encodeURIComponent(full)}`, isTikTok, {
     ms: 6000,
     accept: 'application/json',
   })
@@ -1946,7 +1953,7 @@ export async function fetchTikTokOembed(url: string): Promise<VideoInfo | null> 
     const str = (k: string) => (typeof j[k] === 'string' && (j[k] as string).trim() ? (j[k] as string).trim() : undefined)
     const author = (str('author_unique_id') ?? str('author_url')?.split('@').pop())?.replace(/^@+/, '')
     if (!author || !isValidHandle(author)) return null
-    const id = (str('html') ?? '').match(/data-video-id="(\d{10,25})"/)?.[1] ?? videoIdFromUrl(url)
+    const id = (str('html') ?? '').match(/data-video-id="(\d{10,25})"/)?.[1] ?? videoIdFromUrl(full)
     return { url, id, author, caption: str('title'), coverUrl: str('thumbnail_url') }
   } catch {
     return null
