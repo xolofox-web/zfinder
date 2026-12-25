@@ -1,10 +1,10 @@
 import { NextResponse } from 'next/server'
 import { logBotError } from '@/lib/bot-store'
-import { fetchTikTokOembed } from '@/lib/trace'
+import { fetchTikTokOembed, traceCreatorSource } from '@/lib/trace'
 
 // Minta waktu eksekusi lebih panjang ke Vercel (butuh plan yang mendukung custom duration;
 // kalau plan-nya nggak support, baris ini diabaikan dan tetap pakai default platform).
-export const maxDuration = 30
+export const maxDuration = 60
 
 const UPSTREAM_BASE = 'https://am.izzxd.my.id'
 const DEFAULT_HEADERS = {
@@ -292,6 +292,15 @@ export async function GET(req: Request) {
       const musicUrl = abs(tw?.music_info?.play || tw?.music)
       const music = { title: tw?.music_info?.title, author: tw?.music_info?.author, cover: abs(tw?.music_info?.cover), url: musicUrl, play_url: musicUrl }
       const play = abs(tw?.play)
+      // Preset dari penelusuran kreator, dibatasi 20 detik supaya bot tidak keburu timeout.
+      const info = { url: resolvedUrl, id: tw?.id ? String(tw.id) : vi?.id, author, caption: tw?.title || vi?.caption, coverUrl: abs(tw?.cover) ?? vi?.coverUrl }
+      const traced: any = await Promise.race([
+        traceCreatorSource(author, undefined, info).catch(() => null),
+        new Promise((r) => setTimeout(() => r(null), 20000)),
+      ])
+      const presets = (traced?.presets ?? [])
+        .filter((p: any) => p.state !== 'dead')
+        .map((p: any) => ({ url: p.url, title: 'Alight Motion Preset', author, source: 'Dari pemilik video' }))
       return NextResponse.json({
         ok: true,
         fallback: true,
@@ -307,8 +316,8 @@ export async function GET(req: Request) {
         author,
         stats,
         music,
-        presets: [],
-        presetSource: 'none',
+        presets,
+        presetSource: presets.length ? 'trace' : 'none',
       })
     }
     return NextResponse.json({ ok: false, error: 'Pencarian gagal. Coba lagi.' }, { status: 500 })
