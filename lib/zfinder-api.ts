@@ -63,6 +63,8 @@ function sourceLabel(p: any): BotPreset['source'] {
 
 export async function findPresets(base: string, videoUrl: string): Promise<FindResult> {
   const json = await callApi(base, '/api/find', { url: videoUrl })
+  // Mode cadangan: biar bot Telegram langsung menelusuri kreatornya.
+  if (json.fallback) throw new Error('Server pencari gagal')
 
   // Backend bisa mengirim bentuk baru (level atas) atau bentuk lama (dibungkus "data").
   const dataWrap = json.data || {}
